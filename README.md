@@ -1,13 +1,16 @@
 # Delphi · 应愿而生（AI Coding Agent 应用与小游戏创作工作台）
 
 > *Seek the Oracle.* —— 一句话描述灵感，由 AI 助理 **Pythia（皮提亚）** 驱动单 ReAct Coding Agent 实时规划、编码、静态校验、预览自修复并一键发布到作品市场与公网。
+>
+> **在线体验地址**：[https://delphi-agent.fun](https://delphi-agent.fun)（支持 PC 端与移动端直接访问，免配置即刻体验）
 
 ---
 
 ## 一、核心亮点
 
-- **单 ReAct Coding Agent + 4 工具闭环**（[app/agent.py](app/agent.py)、[app/prompts.py](app/prompts.py)）
+- **单 ReAct Coding Agent + 4 工具闭环 + 双层上下文压缩**（[app/agent.py](app/agent.py)、[app/prompts.py](app/prompts.py)）
   - 支持 `read_file`、`write_file`、批量原子 `patch_file(edits=[...])`（多处改动一次提交、省 50%+ Token 且避免版本碎片）与 `validate_html` 静态门禁；
+  - **触发式双层上下文压缩**：单轮内自动折叠被后续改码取代的大段过期 `read_file`/`write_file` 观察；跨轮 10 条内零开销保护 KV Cache，超出后按批次（每 4 条）增量滚动摘要并持久化至 `meta.json`；
   - `stream=True` 实时探测 `tool_calls` 工具名并推送 SSE 活动状态，配合未触发工具时的 HTML 文本提取兜底。
 - **沙箱实时预览 & 运行时报错自修复**（[app/main.py](app/main.py)）
   - 预览态 iframe 采用严格沙箱（无 `allow-same-origin`）并自动注入内存 `localStorage` 垫片与报错捕获桥接，出现运行时异常可一键/自动修复；

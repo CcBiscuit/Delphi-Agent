@@ -657,7 +657,93 @@ def run_all_tests() -> None:
         assert client.delete(f"/api/admin/users/{bob_auth['user']['id']}", headers=alice_headers).status_code == 200
         print("[PASS] 16. 管理员后台鉴权、封禁踢出会话、下架作品、重置配额与删除账号通过")
 
-        print("\n全部 17 项冒烟验收测试通过！")
+        # 18. 双层触发式上下文压缩（单轮旧代码观察微折叠 + 跨轮超 10 条批量滚动摘要）
+        import asyncio
+        from app.agent import COMPACT_BATCH_SIZE, HISTORY_WINDOW, _compact_stale_turn_observations
+
+        huge_html = "<!doctype html><html><body>" + ("<div>line</div>\n" * 200) + "</body></html>"
+        turn_msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "改一下游戏"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "tc_w1",
+                        "type": "function",
+                        "function": {"name": "write_file", "arguments": json.dumps({"content": huge_html, "summary": "v1"})},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "tc_w1", "content": json.dumps({"ok": True, "version": 1})},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "tc_r1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "tc_r1", "content": json.dumps({"ok": True, "content": huge_html})},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "tc_p1", "type": "function", "function": {"name": "patch_file", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "tc_p1", "content": json.dumps({"ok": True, "version": 2})},
+        ]
+        saved = _compact_stale_turn_observations(turn_msgs)
+        assert saved > 4000, f"expected >4000 chars folded, got {saved}"
+        assert "已折叠历史 write_file" in turn_msgs[2]["tool_calls"][0]["function"]["arguments"]
+        assert "已折叠过期 read_file" in turn_msgs[5]["content"]
+        assert json.loads(turn_msgs[7]["content"])["version"] == 2
+
+        compact_calls: list[list[dict]] = []
+
+        class _CompactMockCompletions:
+            async def create(self, **kwargs):
+                compact_calls.append(kwargs["messages"])
+                return _msg_response(f"- 核心目标：古希腊贪吃蛇（第 {len(compact_calls)} 次压缩）\n- 禁忌：不要红色按钮")
+
+        class _CompactMockClient:
+            def __init__(self):
+                self.chat = SimpleNamespace(completions=_CompactMockCompletions())
+
+        compact_agent = CodingAgent(ws, client_factory=lambda _cfg: _CompactMockClient(), usage_tracker=usage)
+        p_cmp = ws.create_project(title="长对话压缩测试", mode="game", owner_id=alice_auth["user"]["id"])["id"]
+        # <= 10 条历史：零开销不触发压缩
+        for i in range(HISTORY_WINDOW // 2):
+            ws.append_message(p_cmp, "user", f"第{i+1}轮需求：不要红色按钮")
+            ws.append_message(p_cmp, "assistant", f"第{i+1}轮已完成")
+        s0 = asyncio.run(compact_agent._maybe_compact_history(p_cmp, {"model": "mock", "api_key": "k", "base_url": "https://x"}))
+        assert s0 == "" and len(compact_calls) == 0
+
+        # 超过 10 条（12 条，溢出 2 条）：首次触发压缩并落盘 meta.json
+        ws.append_message(p_cmp, "user", "第6轮需求：加音效")
+        ws.append_message(p_cmp, "assistant", "第6轮已加音效")
+        s1 = asyncio.run(compact_agent._maybe_compact_history(p_cmp, {"model": "mock", "api_key": "k", "base_url": "https://x"}))
+        assert "古希腊贪吃蛇" in s1 and len(compact_calls) == 1
+        assert ws.get_meta(p_cmp).get("context_summary_count") == 2
+        built = compact_agent._build_history_messages(p_cmp, "继续优化", "game", False, history_summary=s1)
+        assert "早期对话记忆摘要" in built[0]["content"] and len(built) == 1 + HISTORY_WINDOW + 1
+
+        # 再多 2 条（delta=2 < COMPACT_BATCH_SIZE=4）：直接复用缓存摘要，保护前缀缓存不重压
+        ws.append_message(p_cmp, "user", "第7轮需求：调快速度")
+        ws.append_message(p_cmp, "assistant", "第7轮已调快")
+        s2 = asyncio.run(compact_agent._maybe_compact_history(p_cmp, {"model": "mock", "api_key": "k", "base_url": "https://x"}))
+        assert s2 == s1 and len(compact_calls) == 1
+
+        # 再多 2 条（累计 delta=4 >= COMPACT_BATCH_SIZE）：触发第二次增量批量压缩
+        ws.append_message(p_cmp, "user", "第8轮需求：加双人模式")
+        ws.append_message(p_cmp, "assistant", "第8轮已加双人")
+        s3 = asyncio.run(compact_agent._maybe_compact_history(p_cmp, {"model": "mock", "api_key": "k", "base_url": "https://x"}))
+        assert len(compact_calls) == 2 and "第 2 次压缩" in s3
+        assert ws.get_meta(p_cmp).get("context_summary_count") == 2 + COMPACT_BATCH_SIZE
+        print("[PASS] 18. 双层触发式上下文压缩（单轮微折叠 + 跨轮批量滚动摘要与缓存保护）通过")
+
+        print("\n全部 18 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent

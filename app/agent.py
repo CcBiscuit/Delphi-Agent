@@ -7,11 +7,19 @@ from typing import Any, AsyncGenerator
 
 from openai import AsyncOpenAI
 
-from app.prompts import POLISH_SYSTEM_PROMPT, build_runtime_fix_prompt, build_system_prompt
+from app.prompts import (
+    CONTEXT_COMPACT_SYSTEM_PROMPT,
+    POLISH_SYSTEM_PROMPT,
+    build_runtime_fix_prompt,
+    build_system_prompt,
+)
 from app.usage import UsageTracker
 from app.workspace import WorkspaceManager, clean_prompt_title
 
 MAX_REACT_STEPS = 8
+HISTORY_WINDOW = 10
+COMPACT_BATCH_SIZE = 4
+MICRO_COMPACT_CHAR_THRESHOLD = 1600
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -165,6 +173,122 @@ def _get_message_reasoning(msg: Any) -> str:
     return ""
 
 
+def _fallback_compact_summary(existing_summary: str, new_messages: list[dict[str, Any]]) -> str:
+    """当压缩摘要 LLM 调用失败或不可用时的零成本确定性兜底摘要。"""
+    bullets: list[str] = []
+    if existing_summary.strip():
+        bullets.append(existing_summary.strip()[:500])
+    for item in new_messages:
+        role = item.get("role")
+        content = re.sub(r"\s+", " ", str(item.get("content") or "")).strip()
+        if not content:
+            continue
+        prefix = "用户需求" if role == "user" else "已完成"
+        bullets.append(f"- {prefix}：{content[:120]}")
+    merged = "\n".join(bullets)
+    return merged[:900].strip()
+
+
+def _compact_stale_turn_observations(messages: list[dict[str, Any]]) -> int:
+    """
+    单轮 ReAct 内微压缩（Micro-Compaction）：
+    当代码在当前轮次的后续步骤已被重读或改写（write_file / patch_file / read_file）时，
+    原地折叠更早步骤中残留的大段过期 HTML 源码（read_file 返回值与 write_file 参数正文），
+    显著减少多步调试时的重复 Token 消耗，且保留最近一次代码观察原样不动。
+    返回累计折叠省下的字符数。
+    """
+    tc_meta: dict[str, tuple[str, int, int]] = {}
+    code_event_indices: list[tuple[int, str]] = []
+
+    for idx, msg in enumerate(messages):
+        role = msg.get("role")
+        if role == "assistant" and isinstance(msg.get("tool_calls"), list):
+            for tc_i, tc in enumerate(msg["tool_calls"]):
+                tc_id = str(tc.get("id") or "")
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name") or "")
+                if tc_id and fn_name:
+                    tc_meta[tc_id] = (fn_name, idx, tc_i)
+        elif role == "tool":
+            tc_id = str(msg.get("tool_call_id") or "")
+            fn_name = tc_meta.get(tc_id, ("", -1, -1))[0]
+            if fn_name in {"read_file", "write_file", "patch_file"}:
+                try:
+                    parsed = json.loads(str(msg.get("content") or "{}"))
+                except Exception:
+                    parsed = {}
+                if isinstance(parsed, dict) and parsed.get("ok"):
+                    code_event_indices.append((idx, fn_name))
+
+    if len(code_event_indices) < 2:
+        return 0
+
+    latest_code_msg_idx = code_event_indices[-1][0]
+    saved_chars = 0
+
+    # 1) 折叠已被后续代码操作取代的旧 read_file 大段输出
+    for idx, msg in enumerate(messages):
+        if idx >= latest_code_msg_idx or msg.get("role") != "tool":
+            continue
+        tc_id = str(msg.get("tool_call_id") or "")
+        fn_name = tc_meta.get(tc_id, ("", -1, -1))[0]
+        if fn_name != "read_file":
+            continue
+        raw_content = str(msg.get("content") or "")
+        if len(raw_content) < MICRO_COMPACT_CHAR_THRESHOLD:
+            continue
+        try:
+            parsed = json.loads(raw_content)
+        except Exception:
+            continue
+        code_text = parsed.get("content")
+        if not isinstance(code_text, str) or len(code_text) < MICRO_COMPACT_CHAR_THRESHOLD:
+            continue
+        orig_len = len(code_text)
+        orig_lines = len(code_text.splitlines())
+        parsed["content"] = (
+            f"[已折叠过期 read_file 输出：原 {orig_len} 字符 / {orig_lines} 行；"
+            "后续步骤已更新或重读代码，如需最新源码请重新调用 read_file]"
+        )
+        new_raw = json.dumps(parsed, ensure_ascii=False)
+        if len(new_raw) < len(raw_content):
+            saved_chars += len(raw_content) - len(new_raw)
+            msg["content"] = new_raw
+
+    # 2) 折叠已被后续代码操作取代的旧 assistant.write_file 大段参数正文
+    for idx, msg in enumerate(messages):
+        if idx >= latest_code_msg_idx or msg.get("role") != "assistant":
+            continue
+        tcs = msg.get("tool_calls")
+        if not isinstance(tcs, list):
+            continue
+        for tc in tcs:
+            fn = tc.get("function") or {}
+            if fn.get("name") != "write_file":
+                continue
+            raw_args = fn.get("arguments")
+            if not isinstance(raw_args, str) or len(raw_args) < MICRO_COMPACT_CHAR_THRESHOLD:
+                continue
+            try:
+                parsed_args = json.loads(raw_args)
+            except Exception:
+                continue
+            html_body = parsed_args.get("content")
+            if not isinstance(html_body, str) or len(html_body) < MICRO_COMPACT_CHAR_THRESHOLD:
+                continue
+            orig_len = len(html_body)
+            orig_lines = len(html_body.splitlines())
+            parsed_args["content"] = (
+                f"[已折叠历史 write_file 源码正文：原 {orig_len} 字符 / {orig_lines} 行，已落盘至 index.html]"
+            )
+            new_args = json.dumps(parsed_args, ensure_ascii=False)
+            if len(new_args) < len(raw_args):
+                saved_chars += len(raw_args) - len(new_args)
+                fn["arguments"] = new_args
+
+    return saved_chars
+
+
 class CodingAgent:
     """单 ReAct Coding Agent：工具循环 + SSE 事件流 + 兜底 HTML 提取。"""
 
@@ -225,19 +349,109 @@ class CodingAgent:
             timeout=120.0,
         )
 
+    async def _maybe_compact_history(
+        self,
+        project_id: str,
+        llm_config: dict[str, str],
+    ) -> str:
+        """
+        跨轮触发式滚动摘要压缩（Cross-Turn Rolling Compaction）：
+        - 对话 <= HISTORY_WINDOW(10) 条时：零开销直接返回空，不发额外 LLM 请求、不破坏前缀缓存；
+        - 超出窗口时：仅当新滑出消息达到 COMPACT_BATCH_SIZE(4) 条（或首次溢出）时批量触发一次增量压缩，
+          把压缩记忆持久化到 meta.json，确保长对话不“失忆”且连续多轮保持 KV Cache 稳定。
+        """
+        all_msgs = [
+            m
+            for m in self.workspace_mgr.get_messages(project_id)
+            if m.get("role") in {"user", "assistant"} and str(m.get("content") or "").strip()
+        ]
+        if len(all_msgs) <= HISTORY_WINDOW:
+            return ""
+
+        overflow = all_msgs[:-HISTORY_WINDOW]
+        meta = self.workspace_mgr.get_meta(project_id)
+        prev_summary = str(meta.get("context_summary") or "").strip()
+        prev_count = int(meta.get("context_summary_count") or 0)
+        if prev_count > len(overflow):
+            prev_count = 0
+            prev_summary = ""
+
+        delta = len(overflow) - prev_count
+        if delta <= 0:
+            return prev_summary
+        if prev_summary and delta < COMPACT_BATCH_SIZE:
+            return prev_summary
+
+        pending = overflow[prev_count:]
+        transcript_lines = []
+        for item in pending:
+            role_label = "用户" if item.get("role") == "user" else "助手"
+            text = re.sub(r"\s+", " ", str(item.get("content") or "")).strip()[:600]
+            transcript_lines.append(f"{role_label}：{text}")
+        user_payload = (
+            (f"【已有早期记忆摘要】\n{prev_summary}\n\n" if prev_summary else "")
+            + "【新增滑出窗口的对话记录】\n"
+            + "\n".join(transcript_lines)
+        )
+        compact_messages = [
+            {"role": "system", "content": CONTEXT_COMPACT_SYSTEM_PROMPT},
+            {"role": "user", "content": user_payload},
+        ]
+
+        summary = ""
+        if llm_config.get("api_key") or self._client_factory is not None:
+            try:
+                client = self._create_client(llm_config)
+                resp = await client.chat.completions.create(
+                    model=llm_config["model"],
+                    messages=compact_messages,
+                    temperature=0.2,
+                    max_tokens=500,
+                )
+                summary = (resp.choices[0].message.content or "").strip()
+                self._record_usage(
+                    project_id=project_id,
+                    model=llm_config["model"],
+                    action="compact",
+                    response=resp,
+                    messages=compact_messages,
+                    output_text=summary,
+                )
+            except Exception:
+                summary = ""
+
+        if not summary:
+            summary = _fallback_compact_summary(prev_summary, pending)
+
+        self.workspace_mgr.update_meta(
+            project_id,
+            context_summary=summary[:1200],
+            context_summary_count=len(overflow),
+        )
+        return summary[:1200]
+
     def _build_history_messages(
         self,
         project_id: str,
         user_message: str,
         mode: str,
         is_runtime_fix: bool,
+        history_summary: str = "",
     ) -> list[dict[str, Any]]:
         has_code = self.workspace_mgr.has_code(project_id)
         system_prompt = build_system_prompt(mode=mode, has_existing_code=has_code)
+        if history_summary.strip():
+            # 将早期压缩记忆附在单个 system 消息尾部：既兼容只支持单 system 的国产模型，
+            # 又保持前置核心规则前缀不变以最大化 Prompt 前缀缓存命中率。
+            system_prompt = (
+                f"{system_prompt}\n\n"
+                "## 早期对话记忆摘要（已自动压缩，最新源码请以工作区 index.html 为准）\n"
+                f"{history_summary.strip()}"
+            )
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
 
-        # 仅保留最近 10 条历史消息，避免上下文窗口膨胀
-        history = self.workspace_mgr.get_messages(project_id)[-10:]
+        # 仅原样保留最近 HISTORY_WINDOW(10) 条自然语言历史，更早对话由上方摘要承接
+        history = self.workspace_mgr.get_messages(project_id)[-HISTORY_WINDOW:]
         for item in history:
             role = item.get("role")
             content = item.get("content", "")
@@ -356,7 +570,14 @@ class CodingAgent:
         elif mode in {"auto", "game", "app"} and meta.get("mode") != mode:
             self.workspace_mgr.update_meta(project_id, mode=mode)
 
-        messages = self._build_history_messages(project_id, user_message, mode, is_runtime_fix)
+        history_summary = await self._maybe_compact_history(project_id, llm_config)
+        messages = self._build_history_messages(
+            project_id,
+            user_message,
+            mode,
+            is_runtime_fix,
+            history_summary=history_summary,
+        )
         display_user_msg = f"自动修复预览报错：{user_message[:200]}" if is_runtime_fix else user_message
         self.workspace_mgr.append_message(project_id, "user", display_user_msg)
 
@@ -568,6 +789,9 @@ class CodingAgent:
                                 "content": json.dumps(tool_result, ensure_ascii=False),
                             }
                         )
+
+                    # 单轮多步 ReAct 内自动折叠已过期的超大 read_file / write_file 正文，节省重复 Token
+                    _compact_stale_turn_observations(messages)
 
                     if step_idx < MAX_REACT_STEPS:
                         yield {"type": "status", "message": "正在检查并完善代码…"}
