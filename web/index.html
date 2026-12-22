@@ -2254,7 +2254,7 @@
   <!-- ======================================================= -->
   <!-- 创作者公开名片弹窗（查看作者头像、简介、Ta 的作品与一键发私信） -->
   <!-- ======================================================= -->
-  <div id="creatorProfileModal" class="hidden fixed inset-0 bg-[#1B1612]/50 backdrop-blur-[2px] flex items-center justify-center z-[54] p-4" onclick="if(event.target===this) closeCreatorProfileModal()">
+  <div id="creatorProfileModal" class="hidden fixed inset-0 bg-[#1B1612]/50 backdrop-blur-[2px] flex items-center justify-center z-[56] p-4" onclick="if(event.target===this) closeCreatorProfileModal()">
     <div class="w-full max-w-lg max-h-[82vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden" style="background:var(--surface); border-color:var(--hairline-strong);">
       <div class="px-5 py-4 border-b flex items-center justify-between gap-3 shrink-0" style="background:var(--canvas-bg); border-color:var(--hairline);">
         <span class="text-sm font-semibold" style="color:var(--ink);">创作者主页</span>
@@ -7660,7 +7660,7 @@
         const avInner = buildAvatarInnerHtml(prof.display_name, prof.avatar_color, prof.avatar_url, false);
         const worksHtml = works.length
           ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">${works.map(it => `
-              <div onclick="closeCreatorProfileModal(); openMarketPlay('${escapeHtml(it.id)}')" class="rounded-xl border overflow-hidden cursor-pointer hover:shadow-sm transition" style="background:var(--canvas-bg); border-color:var(--hairline);">
+              <div onclick="closeCreatorProfileModal(); closeDmModal(); openMarketPlay('${escapeHtml(it.id)}')" class="rounded-xl border overflow-hidden cursor-pointer hover:shadow-sm transition" style="background:var(--canvas-bg); border-color:var(--hairline);">
                 <div class="aspect-[16/9] overflow-hidden" style="background:${escapeHtml(it.accent || "#261F18")};">
                   ${it.cover_url ? `<img src="${escapeHtml(it.cover_url)}" alt="" class="w-full h-full object-cover" />` : ""}
                 </div>
