@@ -123,6 +123,7 @@ def run_all_tests() -> None:
     orig_user_lim = app_main.free_daily_user_limit
     orig_global_lim = app_main.free_daily_global_limit
     orig_default_key = app_config.DEFAULT_LLM_API_KEY
+    orig_admin_emails = set(app_config.ADMIN_EMAILS)
     orig_auth = app_main.auth_mgr
     orig_icarus = app_main.icarus_mgr
 
@@ -570,7 +571,46 @@ def run_all_tests() -> None:
         assert h_q["enabled"] is True and h_q["user_used"] == 2 and h_q["user_remaining"] == 0
         print("[PASS] 15. 公网免费体验每日配额与自带 API Key（BYOK）放行通过")
 
-        print("\n全部 15 项冒烟验收测试通过！")
+        # 16. 管理员后台鉴权、封禁踢出会话、作品下架、配额重置与删除测试账号
+        app_config.ADMIN_EMAILS.clear()
+        app_config.ADMIN_EMAILS.add("alice@delphi.dev")
+        assert client.get("/api/admin/overview").status_code == 401
+        assert client.get("/api/admin/overview", headers=bob_headers).status_code == 403
+        r_adm = client.get("/api/admin/overview", headers=alice_headers)
+        assert r_adm.status_code == 200, r_adm.text
+        adm_data = r_adm.json()
+        assert adm_data["summary"]["total_users"] >= 2
+        assert len(adm_data["usage_trend"]) == 14
+        assert adm_data["free_quota"]["global_used"] == 2
+        # 不能封禁或删除当前管理员自己
+        assert client.post(f"/api/admin/users/{alice_auth['user']['id']}/ban", json={"banned": True}, headers=alice_headers).status_code == 400
+        assert client.delete(f"/api/admin/users/{alice_auth['user']['id']}", headers=alice_headers).status_code == 400
+        # 封禁 Bob：立刻吊销旧会话且阻止再次登录
+        r_ban = client.post(f"/api/admin/users/{bob_auth['user']['id']}/ban", json={"banned": True}, headers=alice_headers)
+        assert r_ban.status_code == 200 and r_ban.json()["user"]["banned"] is True
+        assert client.get("/api/auth/me", headers=bob_headers).json()["authenticated"] is False
+        ht_ban = _solve_challenge()
+        r_ban_login = client.post(
+            "/api/auth/login",
+            json={"email": "bob@delphi.dev", "password": "bobpass99", "human_token": ht_ban},
+        )
+        assert r_ban_login.status_code == 403
+        # 解封 Bob 后可重新登录
+        assert client.post(f"/api/admin/users/{bob_auth['user']['id']}/ban", json={"banned": False}, headers=alice_headers).status_code == 200
+        ht_unban = _solve_challenge()
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "bob@delphi.dev", "password": "bobpass99", "human_token": ht_unban},
+        ).status_code == 200
+        # 管理员重置今日免费配额 & 强下架作品 & 删除测试账号 Bob
+        r_rst = client.post("/api/admin/quota/reset", headers=alice_headers)
+        assert r_rst.status_code == 200 and r_rst.json()["free_quota"]["global_used"] == 0
+        seed_id = adm_data["market_items"][-1]["id"]
+        assert client.delete(f"/api/admin/market/{seed_id}", headers=alice_headers).status_code == 200
+        assert client.delete(f"/api/admin/users/{bob_auth['user']['id']}", headers=alice_headers).status_code == 200
+        print("[PASS] 16. 管理员后台鉴权、封禁踢出会话、下架作品、重置配额与删除账号通过")
+
+        print("\n全部 16 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent
@@ -580,6 +620,8 @@ def run_all_tests() -> None:
         app_main.free_daily_user_limit = orig_user_lim
         app_main.free_daily_global_limit = orig_global_lim
         app_config.DEFAULT_LLM_API_KEY = orig_default_key
+        app_config.ADMIN_EMAILS.clear()
+        app_config.ADMIN_EMAILS.update(orig_admin_emails)
         app_main.auth_mgr = orig_auth
         app_main.icarus_mgr = orig_icarus
         shutil.rmtree(tmp_dir, ignore_errors=True)

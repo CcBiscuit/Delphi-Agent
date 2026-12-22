@@ -29,6 +29,7 @@ from app.config import (
     PREVIEW_SIGNING_SECRET,
     PUBLIC_BASE_URL,
     WEB_DIR,
+    is_admin_email,
     is_github_deploy_configured,
     is_safe_public_url,
     resolve_llm_config,
@@ -329,6 +330,10 @@ class IcarusScoreRequest(BaseModel):
     player_name: str = Field(default="", max_length=24)
 
 
+class AdminBanRequest(BaseModel):
+    banned: bool = True
+
+
 def _extract_bearer_token(authorization: str | None) -> str:
     raw = (authorization or "").strip()
     if raw.lower().startswith("bearer "):
@@ -341,6 +346,13 @@ def _get_current_user(authorization: str | None) -> dict[str, Any] | None:
     if not token:
         return None
     return auth_mgr.get_user_by_token(token)
+
+
+def _require_admin(authorization: str | None) -> dict[str, Any]:
+    user = _require_user(authorization)
+    if not is_admin_email(user.get("email")):
+        raise HTTPException(status_code=403, detail="仅管理员账号可访问管理后台")
+    return user
 
 
 def _require_user(authorization: str | None) -> dict[str, Any]:
@@ -1590,3 +1602,107 @@ def serve_published(project_id: str) -> HTMLResponse:
         )
     # 发布版返回纯净 HTML，不注入任何调试脚本
     return HTMLResponse(published_file.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------------
+# 管理员后台（严格受 ADMIN_EMAILS 环境变量白名单鉴权）
+# ---------------------------------------------------------------------------
+@app.get("/api/admin/overview")
+def admin_get_overview(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    admin = _require_admin(authorization)
+    users = auth_mgr.list_users_admin()
+    # 统计每个用户的项目数与全站工作区存储
+    all_projects = workspace_mgr.list_projects(owner_id=None, include_unowned=True)
+    proj_counts: dict[str, int] = {}
+    for proj in all_projects:
+        oid = str(proj.get("owner_id") or "")
+        if oid:
+            proj_counts[oid] = proj_counts.get(oid, 0) + 1
+    for u in users:
+        u["project_count"] = proj_counts.get(u["id"], 0)
+
+    ws_stats = workspace_mgr.get_workspace_stats(owner_id=None, include_unowned=True)
+    market_items = market_mgr.list_all_items_admin()
+    usage_summary = usage_tracker.get_summary()
+    usage_trend = usage_tracker.get_daily_trend(days=14)
+    free_quota = free_quota_mgr.get_admin_snapshot(
+        user_limit=free_daily_user_limit,
+        global_limit=free_daily_global_limit,
+    )
+
+    return {
+        "admin": {"id": admin["id"], "email": admin["email"], "display_name": admin["display_name"]},
+        "summary": {
+            "total_users": len(users),
+            "banned_users": sum(1 for u in users if u.get("banned")),
+            "total_projects": len(all_projects),
+            "total_workspace_kb": round(ws_stats.get("total_bytes", 0) / 1024, 1),
+            "total_market_items": len(market_items),
+            "user_market_items": sum(1 for it in market_items if not it.get("is_seed")),
+            "total_calls": usage_summary.get("total_calls", 0),
+            "total_tokens": usage_summary.get("total_tokens", 0),
+        },
+        "free_quota": free_quota,
+        "usage_trend": usage_trend,
+        "by_model": usage_summary.get("by_model", []),
+        "users": users,
+        "market_items": market_items,
+    }
+
+
+@app.post("/api/admin/users/{user_id}/ban")
+def admin_ban_user(
+    user_id: str,
+    body: AdminBanRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    admin = _require_admin(authorization)
+    if user_id == admin["id"] and body.banned:
+        raise HTTPException(status_code=400, detail="不能封禁当前正在使用的管理员账号")
+    try:
+        updated = auth_mgr.set_user_banned(user_id, body.banned)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"ok": True, "user": updated}
+
+
+@app.delete("/api/admin/users/{user_id}")
+def admin_delete_user(
+    user_id: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    admin = _require_admin(authorization)
+    if user_id == admin["id"]:
+        raise HTTPException(status_code=400, detail="不能删除当前正在使用的管理员账号")
+    deleted = auth_mgr.delete_user_admin(user_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="目标用户不存在")
+    return {"ok": True, "deleted_user_id": user_id}
+
+
+@app.delete("/api/admin/market/{item_id}")
+def admin_delete_market_item(
+    item_id: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_admin(authorization)
+    try:
+        removed = market_mgr.admin_unpublish(item_id)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not removed:
+        raise HTTPException(status_code=404, detail="作品不存在")
+    return {"ok": True, "deleted_item_id": item_id}
+
+
+@app.post("/api/admin/quota/reset")
+def admin_reset_free_quota(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    _require_admin(authorization)
+    free_quota_mgr.reset()
+    return {
+        "ok": True,
+        "free_quota": free_quota_mgr.get_admin_snapshot(
+            user_limit=free_daily_user_limit,
+            global_limit=free_daily_global_limit,
+        ),
+    }

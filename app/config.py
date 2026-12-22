@@ -28,6 +28,13 @@ def _int_env(name: str, default: int) -> int:
 FREE_DAILY_USER_LIMIT = _int_env("FREE_DAILY_USER_LIMIT", 5 if DELPHI_ENV == "production" else 0)
 FREE_DAILY_GLOBAL_LIMIT = _int_env("FREE_DAILY_GLOBAL_LIMIT", 50 if DELPHI_ENV == "production" else 0)
 
+# 管理员邮箱白名单（逗号分隔，仅白名单内的注册账号可访问 /api/admin/* 与管理后台页面）
+ADMIN_EMAILS: set[str] = {
+    item.strip().lower()
+    for item in os.getenv("ADMIN_EMAILS", "").replace(";", ",").split(",")
+    if item.strip()
+}
+
 # 可通过 DELPHI_WORKSPACES_DIR 指定独立数据目录（Docker 数据卷 / 隔离测试实例）
 WORKSPACES_DIR = Path(os.getenv("DELPHI_WORKSPACES_DIR", "").strip() or (BASE_DIR / "workspaces"))
 WEB_DIR = BASE_DIR / "web"
@@ -129,3 +136,8 @@ def is_smtp_configured() -> bool:
 
 def is_turnstile_configured() -> bool:
     return bool(TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY)
+
+
+def is_admin_email(email: str | None) -> bool:
+    clean = (email or "").strip().lower()
+    return bool(clean and clean in ADMIN_EMAILS)

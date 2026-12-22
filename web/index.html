@@ -1642,6 +1642,10 @@
                 <svg class="w-3.5 h-3.5 opacity-75" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16l-1.5 11.5a2 2 0 01-2 1.5H7.5a2 2 0 01-2-1.5L4 7zM8 7V5a4 4 0 018 0v2"/></svg>
                 <span>我的市场发布</span>
               </button>
+              <button id="headerAdminBtn" type="button" onclick="closeSidebarUserMenu(); openSettingsView('admin')" class="hidden w-full px-2.5 py-1.5 rounded-xl text-xs text-left flex items-center gap-2 hover:bg-[#FAF8F4] transition" style="color:var(--terracotta);">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M9.5 12l1.8 1.8L15 10"/></svg>
+                <span>管理后台</span>
+              </button>
               <div class="my-1 border-t" style="border-color:var(--hairline);"></div>
               <button type="button" onclick="logoutAccount()" class="w-full px-2.5 py-1.5 rounded-xl text-xs text-left flex items-center gap-2 hover:bg-[#FAF0EE] transition" style="color:var(--cinnabar);">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>
@@ -2074,6 +2078,16 @@
             <button id="settingsNavAppearanceBtn" data-stab="appearance" onclick="switchSettingsTab('appearance')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition">
               <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3a9 9 0 100 18 2.5 2.5 0 010-5h1.5a4.5 4.5 0 000-9H12z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="8.5" r="1" fill="currentColor" stroke="none"/></svg>
               <span>外观</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="settingsAdminSection" class="hidden">
+          <div class="px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--terracotta);">站点管理</div>
+          <div class="space-y-0.5">
+            <button id="settingsNavAdminBtn" data-stab="admin" onclick="switchSettingsTab('admin')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition">
+              <svg class="w-4 h-4 opacity-85" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M9.5 12l1.8 1.8L15 10"/></svg>
+              <span>管理后台</span>
             </button>
           </div>
         </div>
@@ -2617,6 +2631,7 @@
           avatarColor: currentUser.avatar_color || "#8C3B2B",
           avatarUrl: currentUser.avatar_url || "",
           authenticated: true,
+          isAdmin: Boolean(currentUser.is_admin),
           language: prefs.language || "中文",
           sendShortcut: prefs.sendShortcut || "enter",
         };
@@ -2628,6 +2643,7 @@
         avatarColor: "#8C3B2B",
         avatarUrl: "",
         authenticated: false,
+        isAdmin: false,
         language: prefs.language || "中文",
         sendShortcut: prefs.sendShortcut || "enter",
       };
@@ -2702,10 +2718,14 @@
       if (menuName) menuName.textContent = p.name;
       if (menuEmail) menuEmail.textContent = p.email || "";
 
-      // 2. 设置页左侧账户卡片
+      // 2. 设置页左侧账户卡片 & 管理员专属入口
       applyAvatarToElement(document.getElementById("settingsSideAvatar"), p);
       const nm = document.getElementById("settingsSideName");
       if (nm) nm.textContent = p.authenticated ? p.name : "未登录（访客）";
+      const headerAdminBtn = document.getElementById("headerAdminBtn");
+      const settingsAdminSection = document.getElementById("settingsAdminSection");
+      if (headerAdminBtn) headerAdminBtn.classList.toggle("hidden", !p.isAdmin);
+      if (settingsAdminSection) settingsAdminSection.classList.toggle("hidden", !p.isAdmin);
 
       // 3. 评论区发评头像（若弹窗开着）
       applyAvatarToElement(document.getElementById("commentComposerAvatar"), p);
@@ -4856,6 +4876,291 @@
       renderSettingsTab();
     }
 
+    let adminOverviewCache = null;
+    let adminSubTab = "users";
+    let adminUserQuery = "";
+
+    function buildAdminTrendSvg(trend) {
+      const list = Array.isArray(trend) && trend.length ? trend : [];
+      if (!list.length) return `<div class="text-xs py-6 text-center" style="color:var(--ink-muted);">暂无调用数据</div>`;
+      const W = 560, H = 156, padL = 38, padR = 16, padT = 18, padB = 28;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const maxTok = Math.max(100, ...list.map(d => Number(d.tokens || 0)));
+      const maxCalls = Math.max(1, ...list.map(d => Number(d.calls || 0)));
+      const step = plotW / Math.max(1, list.length);
+      const barW = Math.max(8, Math.min(20, step * 0.48));
+
+      const gridLines = [0, 0.5, 1].map(r => {
+        const y = padT + plotH * (1 - r);
+        const val = Math.round(maxTok * r);
+        const label = val >= 1000 ? `${(val / 1000).toFixed(val >= 10000 ? 0 : 1)}k` : String(val);
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="currentColor" stroke-opacity="0.10" stroke-dasharray="3 3"/>
+                <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="currentColor" opacity="0.52">${label}</text>`;
+      }).join("");
+
+      const bars = list.map((d, i) => {
+        const cx = padL + step * i + step / 2;
+        const h = Math.max(d.tokens > 0 ? 3 : 0, (Number(d.tokens || 0) / maxTok) * plotH);
+        const y = padT + plotH - h;
+        const shortDate = String(d.date || "").slice(5);
+        const showTick = (i === 0 || i === list.length - 1 || i % 3 === 0);
+        return `
+          <g>
+            <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="var(--terracotta)" fill-opacity="0.72">
+              <title>${escapeHtml(d.date)} · ${Number(d.tokens || 0).toLocaleString()} Tokens · ${Number(d.calls || 0)} 次调用</title>
+            </rect>
+            ${showTick ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.55">${escapeHtml(shortDate)}</text>` : ""}
+          </g>`;
+      }).join("");
+
+      const pts = list.map((d, i) => {
+        const cx = padL + step * i + step / 2;
+        const cy = padT + plotH - (Number(d.calls || 0) / maxCalls) * plotH;
+        return [cx, cy, d];
+      });
+      const poly = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+      const dots = pts.map(([x, y, d]) => `
+        <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" fill="var(--gold)" stroke="var(--surface)" stroke-width="1.2">
+          <title>${escapeHtml(d.date)} · ${Number(d.calls || 0)} 次调用 · ${Number(d.tokens || 0).toLocaleString()} Tokens</title>
+        </circle>`).join("");
+
+      return `
+        <svg viewBox="0 0 ${W} ${H}" class="w-full h-auto block" style="color:var(--ink);">
+          ${gridLines}
+          ${bars}
+          <polyline fill="none" stroke="var(--gold)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${poly}"/>
+          ${dots}
+        </svg>`;
+    }
+
+    function renderAdminPanelContent() {
+      const box = document.getElementById("settingsContent");
+      const data = adminOverviewCache;
+      if (!box || !data) return;
+      const s = data.summary || {};
+      const fq = data.free_quota || {};
+      const users = Array.isArray(data.users) ? data.users : [];
+      const items = Array.isArray(data.market_items) ? data.market_items : [];
+      const q = (adminUserQuery || "").trim().toLowerCase();
+      const filteredUsers = q
+        ? users.filter(u => (u.email || "").toLowerCase().includes(q) || (u.display_name || "").toLowerCase().includes(q) || (u.id || "").toLowerCase().includes(q))
+        : users;
+
+      const quotaTitle = fq.enabled
+        ? `${fq.global_used || 0} / ${fq.global_limit > 0 ? fq.global_limit : "∞"}`
+        : "未限额";
+      const quotaSub = fq.enabled
+        ? `每人每日限 ${fq.user_limit || "∞"} 次 · ${escapeHtml(fq.date || "")}`
+        : "可通过 FREE_DAILY_* 环境变量开启";
+
+      const quotaEntriesHtml = (fq.entries || []).length
+        ? (fq.entries || []).slice(0, 10).map(e => `
+            <div class="flex items-center justify-between text-xs py-1.5 border-b last:border-b-0" style="border-color:var(--hairline);">
+              <span class="font-mono-tech truncate pr-3" style="color:var(--ink-secondary);">${escapeHtml(e.key)}</span>
+              <span class="font-mono-tech font-medium shrink-0" style="color:var(--ink);">${e.count} 次</span>
+            </div>`).join("")
+        : `<div class="text-xs py-3 text-center" style="color:var(--ink-muted);">今日暂无免费配额消耗记录</div>`;
+
+      const usersRowsHtml = filteredUsers.length
+        ? filteredUsers.map(u => {
+            const isSelf = data.admin && u.id === data.admin.id;
+            const statusBadges = [
+              u.is_admin ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-medium" style="background:rgba(163,122,45,0.16); color:var(--gold);">管理员</span>` : "",
+              u.banned ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-medium" style="background:rgba(158,52,43,0.14); color:var(--cinnabar);">已封禁</span>` : "",
+            ].filter(Boolean).join(" ");
+            return `
+              <div class="py-3 flex flex-wrap items-center justify-between gap-3 border-b last:border-b-0" style="border-color:var(--hairline);">
+                <div class="flex items-center gap-3 min-w-0 flex-1">
+                  <div class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold shrink-0 overflow-hidden" style="background:${escapeHtml(u.avatar_color || "#8C3B2B")}; color:#FFFDF9;">
+                    ${buildAvatarInnerHtml(u.display_name, u.avatar_color, u.avatar_url, false)}
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="text-xs font-semibold truncate" style="color:var(--ink);">${escapeHtml(u.display_name)}</span>
+                      ${statusBadges}
+                    </div>
+                    <div class="text-[11px] font-mono-tech truncate mt-0.5" style="color:var(--ink-muted);">${escapeHtml(u.email)} · ${u.project_count || 0} 个项目 · ${u.active_sessions || 0} 活跃会话 · 注册于 ${escapeHtml((u.created_at || "").slice(0, 10))}</div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  ${isSelf ? `<span class="text-[11px] px-2 py-1" style="color:var(--ink-muted);">当前登录</span>` : `
+                    <button type="button" data-uid="${escapeHtml(u.id)}" data-ban="${u.banned ? "0" : "1"}" data-label="${escapeHtml(u.email)}" onclick="adminToggleBanUser(this.dataset.uid, this.dataset.ban === '1', this.dataset.label)" class="px-2.5 py-1 text-[11px] rounded-lg border transition hover:opacity-80" style="border-color:var(--hairline-strong); color:${u.banned ? "#15803D" : "var(--terracotta)"};">${u.banned ? "解封" : "封禁"}</button>
+                    <button type="button" data-uid="${escapeHtml(u.id)}" data-label="${escapeHtml(u.email)}" onclick="adminDeleteUser(this.dataset.uid, this.dataset.label)" class="px-2.5 py-1 text-[11px] rounded-lg border transition hover:opacity-80" style="border-color:rgba(158,52,43,0.32); color:var(--cinnabar);">删除</button>
+                  `}
+                </div>
+              </div>`;
+          }).join("")
+        : `<div class="text-xs py-6 text-center" style="color:var(--ink-muted);">未找到匹配的注册用户</div>`;
+
+      const marketRowsHtml = items.length
+        ? items.map(it => `
+            <div class="py-3 flex flex-wrap items-center justify-between gap-3 border-b last:border-b-0" style="border-color:var(--hairline);">
+              <div class="flex items-center gap-3 min-w-0 flex-1">
+                <div class="w-16 h-10 rounded-lg overflow-hidden border shrink-0 flex items-center justify-center" style="background:var(--canvas-bg); border-color:var(--hairline);">
+                  ${it.cover_url ? `<img src="${escapeHtml(it.cover_url)}" alt="" class="w-full h-full object-cover" />` : `<span class="text-[10px]" style="color:var(--ink-muted);">无封面</span>`}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-xs font-semibold truncate" style="color:var(--ink);">${escapeHtml(it.title)}</span>
+                    <span class="px-1.5 py-0.5 rounded text-[10px]" style="background:var(--canvas-bg); color:var(--ink-muted);">${it.category === "app" ? "轻量 App" : "小游戏"}</span>
+                    ${it.is_seed ? `<span class="px-1.5 py-0.5 rounded text-[10px]" style="background:rgba(163,122,45,0.14); color:var(--gold);">内置示例</span>` : ""}
+                  </div>
+                  <div class="text-[11px] truncate mt-0.5" style="color:var(--ink-muted);">作者：${escapeHtml(it.author_name)} · 游玩 ${it.plays || 0} · 赞 ${it.likes || 0} · 评论 ${it.comments_count || 0}</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" data-iid="${escapeHtml(it.id)}" onclick="closeSettingsView(true); openMarketView(); openMarketItem(this.dataset.iid)" class="px-2.5 py-1 text-[11px] rounded-lg border transition hover:opacity-80" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">预览</button>
+                <button type="button" data-iid="${escapeHtml(it.id)}" data-label="${escapeHtml(it.title)}" onclick="adminTakedownMarketItem(this.dataset.iid, this.dataset.label)" class="px-2.5 py-1 text-[11px] rounded-lg border transition hover:opacity-80" style="border-color:rgba(158,52,43,0.32); color:var(--cinnabar);">下架</button>
+              </div>
+            </div>`).join("")
+        : `<div class="text-xs py-6 text-center" style="color:var(--ink-muted);">市场暂无作品</div>`;
+
+      box.innerHTML = `
+        <div class="space-y-6">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 class="text-xl font-semibold" style="color:var(--ink);">管理后台</h3>
+              <p class="text-xs mt-1" style="color:var(--ink-muted);">仅受 ADMIN_EMAILS 白名单保护的管理员可见 · 当前身份：${escapeHtml(data.admin?.email || "")}</p>
+            </div>
+            <button type="button" onclick="loadAdminOverview(true)" class="px-3 py-1.5 text-xs rounded-lg border transition hover:opacity-80" style="background:var(--surface); border-color:var(--hairline-strong); color:var(--ink-secondary);">刷新数据</button>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="rounded-2xl border p-4" style="background:var(--surface); border-color:var(--hairline);">
+              <div class="text-[11px]" style="color:var(--ink-muted);">注册用户</div>
+              <div class="text-2xl font-semibold font-mono-tech mt-1" style="color:var(--ink);">${s.total_users || 0}</div>
+              <div class="text-[11px] mt-1" style="color:var(--ink-muted);">已封禁 ${s.banned_users || 0} 人</div>
+            </div>
+            <div class="rounded-2xl border p-4" style="background:var(--surface); border-color:var(--hairline);">
+              <div class="text-[11px]" style="color:var(--ink-muted);">作品与项目</div>
+              <div class="text-2xl font-semibold font-mono-tech mt-1" style="color:var(--ink);">${s.total_projects || 0}</div>
+              <div class="text-[11px] mt-1" style="color:var(--ink-muted);">市场上架 ${s.user_market_items || 0} · ${s.total_workspace_kb || 0} KB</div>
+            </div>
+            <div class="rounded-2xl border p-4" style="background:var(--surface); border-color:var(--hairline);">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-[11px]" style="color:var(--ink-muted);">今日免费额度</span>
+                <button type="button" onclick="adminResetQuota()" class="text-[10px] underline hover:opacity-80" style="color:var(--terracotta);">重置</button>
+              </div>
+              <div class="text-2xl font-semibold font-mono-tech mt-1" style="color:var(--ink);">${quotaTitle}</div>
+              <div class="text-[11px] mt-1 truncate" style="color:var(--ink-muted);">${quotaSub}</div>
+            </div>
+            <div class="rounded-2xl border p-4" style="background:var(--surface); border-color:var(--hairline);">
+              <div class="text-[11px]" style="color:var(--ink-muted);">累计 Token 消耗</div>
+              <div class="text-2xl font-semibold font-mono-tech mt-1" style="color:var(--ink);">${Number(s.total_tokens || 0).toLocaleString()}</div>
+              <div class="text-[11px] mt-1" style="color:var(--ink-muted);">共调用 ${s.total_calls || 0} 次</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div class="lg:col-span-2 rounded-2xl border p-5 space-y-3" style="background:var(--surface); border-color:var(--hairline);">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-xs font-semibold" style="color:var(--ink);">近 14 天 Token 消耗与调用趋势</div>
+                <div class="flex items-center gap-3 text-[11px]" style="color:var(--ink-muted);">
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:var(--terracotta); opacity:0.75;"></span>Token</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2.5 h-0.5 inline-block" style="background:var(--gold);"></span>调用次数</span>
+                </div>
+              </div>
+              ${buildAdminTrendSvg(data.usage_trend)}
+            </div>
+            <div class="rounded-2xl border p-5 flex flex-col" style="background:var(--surface); border-color:var(--hairline);">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <div class="text-xs font-semibold" style="color:var(--ink);">今日免费配额明细</div>
+                <span class="text-[11px] font-mono-tech" style="color:var(--ink-muted);">${(fq.entries || []).length} 条</span>
+              </div>
+              <div class="flex-1 overflow-y-auto max-h-40 scroll-thin">${quotaEntriesHtml}</div>
+            </div>
+          </div>
+
+          <div class="rounded-2xl border overflow-hidden" style="background:var(--surface); border-color:var(--hairline);">
+            <div class="px-5 py-3 border-b flex flex-wrap items-center justify-between gap-2" style="border-color:var(--hairline);">
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="adminSubTab='users'; renderAdminPanelContent();" class="px-3 py-1.5 rounded-lg text-xs font-medium transition" style="background:${adminSubTab === "users" ? "var(--terracotta)" : "transparent"}; color:${adminSubTab === "users" ? "#FFFDF9" : "var(--ink-secondary)"};">注册用户（${users.length}）</button>
+                <button type="button" onclick="adminSubTab='market'; renderAdminPanelContent();" class="px-3 py-1.5 rounded-lg text-xs font-medium transition" style="background:${adminSubTab === "market" ? "var(--terracotta)" : "transparent"}; color:${adminSubTab === "market" ? "#FFFDF9" : "var(--ink-secondary)"};">市场作品审核（${items.length}）</button>
+              </div>
+              ${adminSubTab === "users" ? `<input id="adminUserSearchInput" type="text" value="${escapeHtml(adminUserQuery)}" oninput="adminUserQuery=this.value; renderAdminPanelContent(); const el=document.getElementById('adminUserSearchInput'); if(el){el.focus(); el.setSelectionRange(el.value.length, el.value.length);}" placeholder="搜索邮箱或昵称…" class="px-3 py-1.5 text-xs rounded-lg border focus:outline-none w-48" style="background:var(--canvas-bg); border-color:var(--hairline-strong); color:var(--ink);" />` : ""}
+            </div>
+            <div class="px-5 py-2">
+              ${adminSubTab === "users" ? usersRowsHtml : marketRowsHtml}
+            </div>
+          </div>
+        </div>`;
+    }
+
+    async function loadAdminOverview(showMsg = false) {
+      const box = document.getElementById("settingsContent");
+      if (box && !adminOverviewCache) {
+        box.innerHTML = `<div class="text-xs py-12 text-center" style="color:var(--ink-muted);">正在加载管理后台数据…</div>`;
+      }
+      try {
+        const resp = await fetch("/api/admin/overview");
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "无权访问管理后台");
+        adminOverviewCache = data;
+        renderAdminPanelContent();
+        if (showMsg) showToast("后台数据已刷新");
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="rounded-2xl border p-6 text-xs" style="background:var(--surface); border-color:var(--hairline); color:var(--cinnabar);">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function adminToggleBanUser(userId, banned, email) {
+      const action = banned ? "封禁" : "解封";
+      if (!confirm(`确定要${action}账号「${email}」吗？${banned ? "封禁后该账号将立即被强制下线且无法登录。" : ""}`)) return;
+      try {
+        const resp = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/ban`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ banned }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || `${action}失败`);
+        showToast(`已${action} ${email}`);
+        await loadAdminOverview(false);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function adminDeleteUser(userId, email) {
+      if (!confirm(`确定永久删除测试账号「${email}」吗？该操作不可撤销。`)) return;
+      try {
+        const resp = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "删除失败");
+        showToast(`已删除账号 ${email}`);
+        await loadAdminOverview(false);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function adminTakedownMarketItem(itemId, title) {
+      if (!confirm(`确定强制下架作品「${title}」吗？`)) return;
+      try {
+        const resp = await fetch(`/api/admin/market/${encodeURIComponent(itemId)}`, { method: "DELETE" });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "下架失败");
+        showToast(`已下架作品「${title}」`);
+        await loadAdminOverview(false);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    async function adminResetQuota() {
+      if (!confirm("确定重置今日全站免费体验配额计数吗？")) return;
+      try {
+        const resp = await fetch("/api/admin/quota/reset", { method: "POST" });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "重置失败");
+        showToast("已重置今日免费体验配额");
+        await loadAdminOverview(false);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
     async function renderSettingsTab() {
       document.querySelectorAll(".settings-nav-btn").forEach(btn => {
         const active = btn.dataset.stab === settingsTab;
@@ -4865,6 +5170,14 @@
       });
 
       const box = document.getElementById("settingsContent");
+      if (box) {
+        box.classList.toggle("max-w-4xl", settingsTab === "admin");
+        box.classList.toggle("max-w-2xl", settingsTab !== "admin");
+      }
+      if (settingsTab === "admin") {
+        await loadAdminOverview(false);
+        return;
+      }
       if (settingsTab === "appearance") {
         const curTheme = getThemeMode();
         const motifOn = !document.body.classList.contains("motif-off");

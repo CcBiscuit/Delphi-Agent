@@ -27,6 +27,7 @@ from app.config import (
     TURNSTILE_SECRET_KEY,
     TURNSTILE_SITE_KEY,
     WORKSPACES_DIR,
+    is_admin_email,
     is_smtp_configured,
     is_turnstile_configured,
 )
@@ -168,9 +169,15 @@ class AuthManager:
                 );
                 """
             )
+            # 平滑迁移老库：补齐 banned 字段
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "banned" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0")
 
     @staticmethod
     def _public_user(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        keys = row.keys() if hasattr(row, "keys") else ()
+        banned_val = bool(row["banned"]) if "banned" in keys else False
         return {
             "id": row["id"],
             "email": row["email"],
@@ -178,6 +185,8 @@ class AuthManager:
             "avatar_color": row["avatar_color"] or "#8C3B2B",
             "avatar_url": row["avatar_url"] or "",
             "email_verified": bool(row["email_verified"]),
+            "banned": banned_val,
+            "is_admin": is_admin_email(row["email"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -525,6 +534,8 @@ class AuthManager:
                 fails.append(now_ts)
                 self._login_failures[clean_email] = fails
                 raise AuthError("邮箱或密码不正确", status_code=401)
+            if bool(user_row["banned"]):
+                raise AuthError("该账号已被管理员停用，如有疑问请联系站长", status_code=403)
             self._login_failures.pop(clean_email, None)
             token = self._create_session(conn, user_row["id"])
 
@@ -544,7 +555,7 @@ class AuthManager:
                 SELECT u.*
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
-                WHERE s.token = ? AND s.expires_at > ?
+                WHERE s.token = ? AND s.expires_at > ? AND COALESCE(u.banned, 0) = 0
                 """,
                 (clean, now),
             ).fetchone()
@@ -623,6 +634,61 @@ class AuthManager:
             # 修改密码后吊销全部旧会话并签发新令牌，防止被盗令牌继续生效
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             return self._create_session(conn, user_id)
+
+    # ------------------------------------------------------------------
+    # 管理员后台操作（列表、封禁/解封、删除账号）
+    # ------------------------------------------------------------------
+    def list_users_admin(self) -> list[dict[str, Any]]:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT u.*,
+                       (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS active_sessions
+                FROM users u
+                ORDER BY u.created_at DESC
+                """,
+                (now,),
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for r in rows:
+            item = self._public_user(r)
+            item["active_sessions"] = int(r["active_sessions"] or 0)
+            result.append(item)
+        return result
+
+    def set_user_banned(self, user_id: str, banned: bool) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not row:
+                raise AuthError("目标用户不存在", status_code=404)
+            conn.execute(
+                "UPDATE users SET banned = ?, updated_at = ? WHERE id = ?",
+                (1 if banned else 0, _now_iso(), user_id),
+            )
+            if banned:
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return self._public_user(updated)
+
+    def delete_user_admin(self, user_id: str) -> bool:
+        avatar_url = ""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT id, avatar_url FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not row:
+                return False
+            avatar_url = str(row["avatar_url"] or "")
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        if avatar_url.startswith("/api/auth/avatars/"):
+            fname = avatar_url.rsplit("/", 1)[-1].split("?", 1)[0]
+            fpath = self.avatars_dir / fname
+            if fpath.is_file():
+                try:
+                    fpath.unlink()
+                except OSError:
+                    pass
+        return True
 
     def save_avatar_data_url(self, user_id: str, data_url: str) -> dict[str, Any]:
         raw = (data_url or "").strip()

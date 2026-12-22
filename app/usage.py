@@ -103,6 +103,25 @@ class UsageTracker:
             "recent": list(reversed(records[-20:])),
         }
 
+    def get_daily_trend(self, days: int = 14) -> list[dict[str, Any]]:
+        """按日期聚合最近 N 天的调用次数与 Token 消耗，供管理后台趋势图使用。"""
+        records: list[dict[str, Any]] = self._load().get("records", [])
+        today_dt = datetime.now(timezone(timedelta(hours=8))).date()
+        buckets: dict[str, dict[str, int]] = {}
+        for offset in range(days - 1, -1, -1):
+            d_str = (today_dt - timedelta(days=offset)).strftime("%Y-%m-%d")
+            buckets[d_str] = {"calls": 0, "tokens": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        for r in records:
+            ts = str(r.get("timestamp") or "")
+            d_str = ts[:10]
+            if d_str in buckets:
+                b = buckets[d_str]
+                b["calls"] += 1
+                b["tokens"] += int(r.get("total_tokens", 0) or 0)
+                b["prompt_tokens"] += int(r.get("prompt_tokens", 0) or 0)
+                b["completion_tokens"] += int(r.get("completion_tokens", 0) or 0)
+        return [{"date": d, **vals} for d, vals in buckets.items()]
+
     def clear(self) -> None:
         with self._lock:
             self._save({"records": []})
@@ -228,6 +247,26 @@ class DailyFreeQuotaManager:
                 users[k] = int(users.get(k, 0) or 0) + 1
             self._save(data)
             return True, "", self._build_status(data, clean_keys, user_limit=user_limit, global_limit=global_limit)
+
+    def get_admin_snapshot(self, *, user_limit: int, global_limit: int) -> dict[str, Any]:
+        today = _today_cn()
+        with self._lock:
+            data = self._load(today)
+            users: dict[str, int] = data.get("users", {})
+            entries = [
+                {"key": k, "count": int(v or 0)}
+                for k, v in sorted(users.items(), key=lambda kv: int(kv[1] or 0), reverse=True)
+            ]
+            global_used = int(data.get("global_used", 0) or 0)
+            return {
+                "date": data.get("date", today),
+                "enabled": user_limit > 0 or global_limit > 0,
+                "user_limit": user_limit,
+                "global_limit": global_limit,
+                "global_used": global_used,
+                "global_remaining": max(0, global_limit - global_used) if global_limit > 0 else None,
+                "entries": entries[:40],
+            }
 
     def reset(self) -> None:
         with self._lock:

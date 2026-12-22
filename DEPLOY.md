@@ -45,6 +45,7 @@ git push -u origin main
      - `PREVIEW_SIGNING_SECRET` = 随便生成一串 64 位随机十六进制字符
      - `FREE_DAILY_USER_LIMIT` = `5`（每个访客/账号每日免费体验 5 次，填自有 API Key 不限）
      - `FREE_DAILY_GLOBAL_LIMIT` = `50`（全站每日默认 Key 最多消耗 50 次，防刷封顶）
+     - `ADMIN_EMAILS` = `你的管理员注册邮箱`（逗号分隔；仅白名单账号登录后可见「管理后台」）
      - `DELPHI_ENV` = `development`（若配置了下方 SMTP 邮箱发信，改为 `production`）
      - （可选）`SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS`（配 QQ 邮箱授权码后即可真发邮件验证码，同时把 `DELPHI_ENV` 改 `production`）
 5. 点击右上角 **部署应用**，等待状态变为 **Running**，点击外网地址即可访问 `https://xxxx.cloud.sealos.run`！

@@ -738,6 +738,53 @@ class MarketManager:
         self._save(data)
         return True
 
+    def list_all_items_admin(self) -> list[dict[str, Any]]:
+        data = self._load()
+        items: list[dict[str, Any]] = data.get("items", [])
+        likes_map: dict[str, list[str]] = data.get("likes", {})
+        result: list[dict[str, Any]] = []
+        for it in items:
+            iid = it["id"]
+            liked_users = likes_map.get(iid, [])
+            result.append(
+                {
+                    "id": iid,
+                    "title": it.get("title", "未命名作品"),
+                    "description": it.get("description", ""),
+                    "category": it.get("category", "game"),
+                    "author_id": it.get("author_id", ""),
+                    "author_name": it.get("author_name", "匿名"),
+                    "is_seed": bool(it.get("is_seed", False)),
+                    "plays": int(it.get("plays", 0) or 0),
+                    "likes": int(it.get("base_likes", 0) or 0) + len(liked_users),
+                    "comments_count": len(it.get("comments", []) or []),
+                    "cover_url": it.get("cover_url", ""),
+                    "created_at": it.get("created_at", ""),
+                }
+            )
+        result.sort(key=lambda x: (x["is_seed"], x["created_at"]), reverse=False)
+        # 用户发布排在最前，按创建时间倒序；内置种子作品排在后面
+        user_items = sorted([x for x in result if not x["is_seed"]], key=lambda x: x["created_at"], reverse=True)
+        seed_items = [x for x in result if x["is_seed"]]
+        return user_items + seed_items
+
+    def admin_unpublish(self, item_id: str) -> bool:
+        clean_id = self._validate_id(item_id)
+        data = self._load()
+        items: list[dict[str, Any]] = data.get("items", [])
+        idx = next((i for i, it in enumerate(items) if it["id"] == clean_id), -1)
+        if idx == -1:
+            return False
+        items.pop(idx)
+        html_path = self.apps_dir / f"{clean_id}.html"
+        if html_path.is_file():
+            html_path.unlink()
+        cover_path = self.covers_dir / f"{clean_id}.svg"
+        if cover_path.is_file():
+            cover_path.unlink()
+        self._save(data)
+        return True
+
     def toggle_like(
         self,
         item_id: str,
