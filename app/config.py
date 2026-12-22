@@ -1,0 +1,116 @@
+import ipaddress
+from pathlib import Path
+import os
+import secrets
+import socket
+from urllib.parse import urlparse
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+# 运行环境：development（默认，允许演示模拟验证码）/ production（禁止回显验证码）
+DELPHI_ENV = (os.getenv("DELPHI_ENV", "development").strip().lower() or "development")
+PREVIEW_SIGNING_SECRET = os.getenv("PREVIEW_SIGNING_SECRET", "").strip() or secrets.token_hex(32)
+
+# 可通过 DELPHI_WORKSPACES_DIR 指定独立数据目录（Docker 数据卷 / 隔离测试实例）
+WORKSPACES_DIR = Path(os.getenv("DELPHI_WORKSPACES_DIR", "").strip() or (BASE_DIR / "workspaces"))
+WEB_DIR = BASE_DIR / "web"
+
+DEFAULT_LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").strip()
+DEFAULT_LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+DEFAULT_LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat").strip()
+
+HOST = os.getenv("HOST", "0.0.0.0").strip()
+PORT = int(os.getenv("PORT", "8000"))
+# 可选：公网访问根地址（如 https://delphi.example.com），配置后发布链接优先使用该域名
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
+GITHUB_OWNER = os.getenv("GITHUB_OWNER", "").strip()
+GITHUB_REPO = os.getenv("GITHUB_REPO", "").strip()
+GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip() or "main"
+
+# 可选：真实 SMTP 发信配置（未配置时自动降级为内置模拟收件箱验证码）
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "465") or "465")
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASS = os.getenv("SMTP_PASS", "").strip()
+SMTP_FROM = os.getenv("SMTP_FROM", "").strip() or SMTP_USER
+
+# 可选：Cloudflare Turnstile 人机验证配置（未配置时自动启用内置安全滑块核验）
+TURNSTILE_SITE_KEY = os.getenv("TURNSTILE_SITE_KEY", "").strip()
+TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+
+
+def is_safe_public_url(url: str) -> bool:
+    """校验用户自定义接口 URL：仅允许公网 http/https，拦截回环、内网与云元数据地址（防 SSRF）。"""
+    try:
+        parsed = urlparse((url or "").strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if not host or host in {"localhost", "ip6-localhost", "ip6-loopback"} or host.endswith((".local", ".internal", ".localhost")):
+        return False
+    # 直接 IP 检查
+    try:
+        ip = ipaddress.ip_address(host)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+    except ValueError:
+        pass
+    # 公网域名必须包含点号（拦截单标签容器/内网/测试主机名，如 testserver、redis、metadata）
+    if "." not in host:
+        return False
+    # 可解析域名时顺带校验解析出的 IP（离线/不可解析的外部域名仍按域名规则放行，由请求层处理）
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        for _, _, _, _, sockaddr in infos:
+            ip = ipaddress.ip_address(sockaddr[0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+                return False
+    except OSError:
+        pass
+    return True
+
+
+def resolve_llm_config(
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+) -> dict[str, str]:
+    """合并前端请求头覆盖配置与 .env 默认配置（防 SSRF 与服务端密钥外泄，不打印密钥）。"""
+    default_url = DEFAULT_LLM_BASE_URL.rstrip("/")
+    custom_url = (base_url or "").strip().rstrip("/")
+    custom_key = (api_key or "").strip()
+    resolved_model = (model or "").strip() or DEFAULT_LLM_MODEL
+
+    if custom_url and custom_url != default_url:
+        # 1) 拦截指向内网/云元数据的自定义 base_url
+        if not is_safe_public_url(custom_url):
+            return {"api_key": "", "base_url": "", "model": resolved_model}
+        # 2) 自定义了第三方 base_url 时，严禁回退携带服务端 .env 密钥（防止伪造域名窃取服务端 Key）
+        return {
+            "api_key": custom_key,
+            "base_url": custom_url,
+            "model": resolved_model,
+        }
+
+    return {
+        "api_key": custom_key or DEFAULT_LLM_API_KEY,
+        "base_url": default_url,
+        "model": resolved_model,
+    }
+
+
+def is_github_deploy_configured() -> bool:
+    return bool(GITHUB_TOKEN and GITHUB_OWNER and GITHUB_REPO)
+
+
+def is_smtp_configured() -> bool:
+    return bool(SMTP_HOST and SMTP_USER and SMTP_PASS)
+
+
+def is_turnstile_configured() -> bool:
+    return bool(TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY)

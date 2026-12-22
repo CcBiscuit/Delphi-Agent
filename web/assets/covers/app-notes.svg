@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F1E5"/>
+      <stop offset="55%" stop-color="#EFE5D4"/>
+      <stop offset="100%" stop-color="#E3D3BA"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="22%" cy="18%" r="62%">
+      <stop offset="0%" stop-color="#FFFDF8" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#FFFDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F0D594"/>
+      <stop offset="50%" stop-color="#C49A48"/>
+      <stop offset="100%" stop-color="#8F6A29"/>
+    </linearGradient>
+    <filter id="sh" x="-12%" y="-12%" width="128%" height="132%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#3E2F1E" flood-opacity="0.16"/>
+    </filter>
+    <filter id="shSm" x="-15%" y="-15%" width="135%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#3E2F1E" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <rect width="640" height="360" fill="url(#sun)"/>
+  <!-- Classical subtle architectural arch shadow -->
+  <path d="M90 360 V130 A230 230 0 0 1 550 130 V360" fill="none" stroke="#BFA988" stroke-opacity="0.22" stroke-width="2"/>
+  <!-- Stacked paper sheet beneath -->
+  <rect x="114" y="64" width="424" height="248" rx="18" fill="#F2E9D9" transform="rotate(-1.5 320 185)" filter="url(#shSm)"/>
+  <!-- Main dual-pane notebook window -->
+  <g filter="url(#sh)">
+    <rect x="108" y="54" width="424" height="252" rx="18" fill="#FFFDF9" stroke="#D8C9B0" stroke-width="1.5"/>
+    <path d="M126 54 H238 V306 H126 A18 18 0 0 1 108 288 V72 A18 18 0 0 1 126 54 Z" fill="#F5EFE3"/>
+    <line x1="238" y1="54" x2="238" y2="306" stroke="#E4D8C4" stroke-width="1.2"/>
+    <!-- Left sidebar list items -->
+    <circle cx="132" cy="80" r="4.5" fill="#B5513C"/><circle cx="148" cy="80" r="4.5" fill="#D5AD5B"/><circle cx="164" cy="80" r="4.5" fill="#63876A"/>
+    <rect x="124" y="104" width="98" height="30" rx="8" fill="#FFFFFF" stroke="#DFD2BC" stroke-width="1"/>
+    <rect x="134" y="115" width="58" height="7" rx="3.5" fill="#8C3B2B" fill-opacity="0.82"/>
+    <rect x="128" y="148" width="84" height="8" rx="4" fill="#CFC1A8"/>
+    <rect x="128" y="168" width="68" height="8" rx="4" fill="#DDD2BF"/>
+    <rect x="128" y="196" width="88" height="8" rx="4" fill="#CFC1A8"/>
+    <rect x="128" y="216" width="60" height="8" rx="4" fill="#DDD2BF"/>
+    <rect x="128" y="244" width="76" height="8" rx="4" fill="#DDD2BF"/>
+    <!-- Right Markdown editorial canvas -->
+    <rect x="264" y="84" width="156" height="16" rx="8" fill="#2E251D" fill-opacity="0.85"/>
+    <rect x="264" y="114" width="234" height="9" rx="4.5" fill="#B9AA92"/>
+    <rect x="264" y="133" width="214" height="9" rx="4.5" fill="#CEC1AC"/>
+    <rect x="264" y="152" width="190" height="9" rx="4.5" fill="#CEC1AC"/>
+    <!-- Quoted callout block -->
+    <rect x="264" y="178" width="236" height="54" rx="10" fill="#FAF4E8" stroke="#E3D4B7" stroke-width="1"/>
+    <rect x="264" y="178" width="5" height="54" rx="2.5" fill="#C49A48"/>
+    <rect x="282" y="194" width="168" height="8" rx="4" fill="#9A7634" fill-opacity="0.62"/>
+    <rect x="282" y="210" width="136" height="8" rx="4" fill="#B79D72" fill-opacity="0.55"/>
+    <!-- Bottom checklist dots -->
+    <circle cx="272" cy="256" r="5" fill="#5D8466"/>
+    <rect x="286" y="252" width="128" height="8" rx="4" fill="#C4B59C"/>
+    <circle cx="272" cy="278" r="5" fill="#C49A48"/>
+    <rect x="286" y="274" width="156" height="8" rx="4" fill="#D4C7B2"/>
+    <!-- Gold bookmark ribbon -->
+    <path d="M476 54 H500 V102 L488 92 L476 102 Z" fill="url(#brass)"/>
+  </g>
+  <!-- Brass fountain pen resting diagonally -->
+  <g transform="rotate(-28 525 258)" filter="url(#shSm)">
+    <rect x="444" y="246" width="144" height="14" rx="7" fill="url(#brass)"/>
+    <rect x="456" y="248" width="120" height="3.5" rx="2" fill="#FFF4D1" fill-opacity="0.55"/>
+    <polygon points="444,246 420,253 444,260" fill="#2E251D"/>
+    <line x1="422" y1="253" x2="438" y2="253" stroke="#E8C678" stroke-width="1.2"/>
+    <rect x="556" y="246" width="10" height="14" fill="#8C3B2B"/>
+  </g>
+</svg>

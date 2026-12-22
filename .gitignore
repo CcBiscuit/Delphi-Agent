@@ -1,0 +1,27 @@
+# Python / 虚拟环境
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# 敏感配置（严禁提交真实密钥）
+.env
+.env.*
+!.env.example
+
+# 运行时持久化数据与测试临时报告
+workspaces/
+tests/security_report.json
+*.log
+
+# 本机内部交接与面试复习笔记（仅留本机，不推送到公开仓库）
+HANDOFF.md
+INTERVIEW_BACKEND_HANDOFF.md
+
+# IDE 与操作系统杂项
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

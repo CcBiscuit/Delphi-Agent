@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8F3E8"/>
+      <stop offset="55%" stop-color="#EFE5D2"/>
+      <stop offset="100%" stop-color="#E2D1B4"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="52%" r="48%">
+      <stop offset="0%" stop-color="#FFF6D8" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FFF6D8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rimGold" x1="160" y1="30" x2="480" y2="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5DF9F"/>
+      <stop offset="45%" stop-color="#C89E4A"/>
+      <stop offset="100%" stop-color="#8C6726"/>
+    </linearGradient>
+    <filter id="wheelSh" x="-16%" y="-16%" width="136%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#36281A" flood-opacity="0.22"/>
+    </filter>
+    <filter id="ptrSh" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#2B1C12" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <rect width="640" height="360" fill="url(#halo)"/>
+  <!-- Motion arcs around rim -->
+  <path d="M168 134 A162 162 0 0 1 258 40" fill="none" stroke="#C49A48" stroke-opacity="0.45" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M472 226 A162 162 0 0 1 384 326" fill="none" stroke="#C49A48" stroke-opacity="0.4" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Wheel body -->
+  <g filter="url(#wheelSh)">
+    <circle cx="320" cy="188" r="136" fill="url(#rimGold)"/>
+    <circle cx="320" cy="188" r="124" fill="#FAF6EC"/>
+    <!-- 6 Harmonious Mediterranean Slices -->
+    <path d="M320 188 L320 64 A124 124 0 0 1 427.4 126 Z" fill="#9A4130"/>
+    <path d="M320 188 L427.4 126 A124 124 0 0 1 427.4 250 Z" fill="#E8C985"/>
+    <path d="M320 188 L427.4 250 A124 124 0 0 1 320 312 Z" fill="#F4ECDC"/>
+    <path d="M320 188 L320 312 A124 124 0 0 1 212.6 250 Z" fill="#4E6F57"/>
+    <path d="M320 188 L212.6 250 A124 124 0 0 1 212.6 126 Z" fill="#D8B676"/>
+    <path d="M320 188 L212.6 126 A124 124 0 0 1 320 64 Z" fill="#E7DBC4"/>
+    <!-- Radial spoke lines & brass rim studs -->
+    <g stroke="#FAF6ED" stroke-opacity="0.7" stroke-width="2">
+      <line x1="320" y1="64" x2="320" y2="312"/>
+      <line x1="212.6" y1="126" x2="427.4" y2="250"/>
+      <line x1="427.4" y1="126" x2="212.6" y2="250"/>
+    </g>
+    <!-- Minimalist slice dots -->
+    <circle cx="364" cy="114" r="7" fill="#FAF4E6" fill-opacity="0.88"/>
+    <circle cx="406" cy="188" r="7" fill="#7D5A20" fill-opacity="0.65"/>
+    <circle cx="364" cy="262" r="7" fill="#9A4130" fill-opacity="0.65"/>
+    <circle cx="276" cy="262" r="7" fill="#FAF4E6" fill-opacity="0.88"/>
+    <circle cx="234" cy="188" r="7" fill="#2B221A" fill-opacity="0.55"/>
+    <circle cx="276" cy="114" r="7" fill="#4E6F57" fill-opacity="0.7"/>
+    <!-- Rim brass pins -->
+    <g fill="#FFF5D4">
+      <circle cx="320" cy="58" r="3.5"/><circle cx="432.6" cy="123" r="3.5"/><circle cx="432.6" cy="253" r="3.5"/>
+      <circle cx="320" cy="318" r="3.5"/><circle cx="207.4" cy="253" r="3.5"/><circle cx="207.4" cy="123" r="3.5"/>
+    </g>
+    <!-- Dark bronze center hub -->
+    <circle cx="320" cy="188" r="28" fill="#2A221B" stroke="url(#rimGold)" stroke-width="4"/>
+    <circle cx="320" cy="188" r="9" fill="#F2D791"/>
+  </g>
+  <!-- Terracotta top pointer -->
+  <g filter="url(#ptrSh)">
+    <path d="M320 82 L301 36 Q320 28 339 36 Z" fill="#8C3B2B" stroke="#F8E9C8" stroke-width="2.2" stroke-linejoin="round"/>
+    <circle cx="320" cy="46" r="4.5" fill="#F5DF9F"/>
+  </g>
+  <!-- Sparkles -->
+  <g fill="#C89E4A" fill-opacity="0.72">
+    <polygon points="154,104 157,111 164,114 157,117 154,124 151,117 144,114 151,111"/>
+    <polygon points="492,98 494,103 499,105 494,107 492,112 490,107 485,105 490,103"/>
+    <polygon points="484,264 487,270 493,273 487,276 484,282 481,276 475,273 481,270"/>
+  </g>
+</svg>

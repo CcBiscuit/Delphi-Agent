@@ -1,0 +1,668 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Any, AsyncGenerator
+
+from openai import AsyncOpenAI
+
+from app.prompts import POLISH_SYSTEM_PROMPT, build_runtime_fix_prompt, build_system_prompt
+from app.usage import UsageTracker
+from app.workspace import WorkspaceManager, clean_prompt_title
+
+MAX_REACT_STEPS = 8
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "读取当前项目的 index.html 源码（带行号），用于理解现状或定位待修改/待修复的片段。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "with_line_numbers": {
+                        "type": "boolean",
+                        "description": "是否返回行号，默认为 true。",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "将完整的单文件 HTML 写入 index.html 并自动保存版本快照。适用于全新生成或整体重写。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {
+                        "type": "string",
+                        "description": "完整可运行的单文件 HTML 内容（包含 <!DOCTYPE html> ... </html>）。",
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "一句话说明本次生成或修改的内容（用于版本记录）。",
+                    },
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "patch_file",
+            "description": "对 index.html 做精确局部替换并自动保存单个版本快照。若一次需求需改多处，优先用 edits 数组一次提交全部改动，大幅节省 Token 并避免版本碎片化。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "old_str": {
+                        "type": "string",
+                        "description": "单处修改时：原文件中待替换的精确文本（必须在文件中唯一出现）。",
+                    },
+                    "new_str": {
+                        "type": "string",
+                        "description": "单处修改时：替换后的新文本。",
+                    },
+                    "edits": {
+                        "type": "array",
+                        "description": "多处修改时（强烈推荐）：按顺序一次性提交多组 {old_str, new_str}，原子应用并只生成一个版本。",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_str": {"type": "string"},
+                                "new_str": {"type": "string"},
+                            },
+                            "required": ["old_str", "new_str"],
+                        },
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "一句话说明本次修改的内容。",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "validate_html",
+            "description": "对当前 index.html 执行静态完整性检查（根标签、闭合标签、代码截断、代码块标记混入等）。",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+]
+
+_HTML_FENCE_RE = re.compile(r"```(?:html|htm)?\s*(<!doctype html[\s\S]*?</html>|<html[\s\S]*?</html>)\s*```", re.IGNORECASE)
+_HTML_RAW_RE = re.compile(r"(<!doctype html[\s\S]*?</html>|<html[\s\S]*?</html>)", re.IGNORECASE)
+
+
+def _extract_html_fallback(text: str) -> tuple[str | None, str]:
+    """兜底：当模型未触发工具调用、直接把 HTML 吐在正文里时，自动提取 HTML 并清理回复文案。"""
+    if not text:
+        return None, ""
+    match = _HTML_FENCE_RE.search(text)
+    if match:
+        html = match.group(1).strip()
+        cleaned = (text[: match.start()] + "\n\n（作品已保存，可在右侧直接体验。）\n\n" + text[match.end() :]).strip()
+        return html, cleaned
+    match = _HTML_RAW_RE.search(text)
+    if match and len(match.group(1)) > 80:
+        html = match.group(1).strip()
+        cleaned = (text[: match.start()] + "\n\n（作品已保存，可在右侧直接体验。）\n\n" + text[match.end() :]).strip()
+        return html, cleaned
+    return None, text.strip()
+
+
+def _summarize_args(name: str, args: dict[str, Any]) -> str:
+    if name == "write_file":
+        summary = args.get("summary") or "写入完整页面"
+        line_count = len((args.get("content") or "").splitlines())
+        return f"{summary}（{line_count} 行）"
+    if name == "patch_file":
+        summary = args.get("summary") or "局部修改"
+        edits = args.get("edits")
+        if isinstance(edits, list) and edits:
+            return f"{summary}（合并 {len(edits)} 处改动）"
+        return f"{summary}"
+    if name == "read_file":
+        return "读取当前作品内容"
+    if name == "validate_html":
+        return "检查页面结构与完整性"
+    return json.dumps(args, ensure_ascii=False)[:80]
+
+
+def _is_user_readable_thought(text: str) -> bool:
+    """过滤模型无空格粘连英文内部思考（如 'Theuser wants...'），避免直接暴露给终端用户。"""
+    s = (text or "").strip()
+    if not s:
+        return False
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", s))
+    # 若中文字符占比过低，说明是英文内部推理 CoT，隐藏原文改由友好中文状态条展示
+    return cjk >= 6 and (cjk / max(1, len(s))) >= 0.15
+
+
+def _get_message_reasoning(msg: Any) -> str:
+    """兼容 DeepSeek-R1 等模型返回的 reasoning_content。"""
+    reasoning = getattr(msg, "reasoning_content", None)
+    if isinstance(reasoning, str) and reasoning.strip():
+        return reasoning.strip()
+    extra = getattr(msg, "model_extra", None) or {}
+    if isinstance(extra, dict):
+        rc = extra.get("reasoning_content")
+        if isinstance(rc, str) and rc.strip():
+            return rc.strip()
+    return ""
+
+
+class CodingAgent:
+    """单 ReAct Coding Agent：工具循环 + SSE 事件流 + 兜底 HTML 提取。"""
+
+    def __init__(
+        self,
+        workspace_mgr: WorkspaceManager,
+        client_factory: Any = None,
+        usage_tracker: UsageTracker | None = None,
+    ) -> None:
+        self.workspace_mgr = workspace_mgr
+        self._client_factory = client_factory
+        self.usage_tracker = usage_tracker
+
+    def _record_usage(
+        self,
+        *,
+        project_id: str,
+        model: str,
+        action: str,
+        response: Any,
+        messages: list[dict[str, Any]],
+        output_text: str,
+    ) -> None:
+        if self.usage_tracker is None:
+            return
+        usage = getattr(response, "usage", None)
+        p_tok = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+        c_tok = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+        t_tok = int(getattr(usage, "total_tokens", 0) or 0) if usage else 0
+        estimated = False
+        if t_tok <= 0 and (p_tok + c_tok) <= 0:
+            # 兜底估算（约 1.6 字符 ≈ 1 token）
+            in_chars = sum(len(str(m.get("content") or "")) for m in messages)
+            out_chars = len(output_text or "")
+            p_tok = max(1, in_chars // 2)
+            c_tok = max(1, out_chars // 2)
+            t_tok = p_tok + c_tok
+            estimated = True
+        try:
+            self.usage_tracker.record(
+                project_id=project_id,
+                model=model,
+                action=action,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=t_tok,
+                estimated=estimated,
+            )
+        except Exception:
+            pass
+
+    def _create_client(self, llm_config: dict[str, str]) -> Any:
+        if self._client_factory is not None:
+            return self._client_factory(llm_config)
+        return AsyncOpenAI(
+            api_key=llm_config["api_key"],
+            base_url=llm_config["base_url"],
+            timeout=120.0,
+        )
+
+    def _build_history_messages(
+        self,
+        project_id: str,
+        user_message: str,
+        mode: str,
+        is_runtime_fix: bool,
+    ) -> list[dict[str, Any]]:
+        has_code = self.workspace_mgr.has_code(project_id)
+        system_prompt = build_system_prompt(mode=mode, has_existing_code=has_code)
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+
+        # 仅保留最近 10 条历史消息，避免上下文窗口膨胀
+        history = self.workspace_mgr.get_messages(project_id)[-10:]
+        for item in history:
+            role = item.get("role")
+            content = item.get("content", "")
+            if role in {"user", "assistant"} and content:
+                messages.append({"role": role, "content": content})
+
+        if is_runtime_fix:
+            messages.append({"role": "user", "content": build_runtime_fix_prompt(user_message)})
+        else:
+            messages.append({"role": "user", "content": user_message})
+        return messages
+
+    def _execute_tool(
+        self,
+        project_id: str,
+        name: str,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """执行单个工具，返回 (工具结果字典, 可选的 code_updated 事件)。"""
+        if name == "read_file":
+            with_lines = bool(args.get("with_line_numbers", True))
+            content = self.workspace_mgr.read_code(project_id, with_line_numbers=with_lines)
+            if not content:
+                return {"ok": True, "exists": False, "content": "", "summary": "当前工作区尚未生成 index.html"}, None
+            line_count = len(content.splitlines())
+            return {"ok": True, "exists": True, "content": content, "summary": f"已读取 {line_count} 行代码"}, None
+
+        if name == "write_file":
+            html = args.get("content", "")
+            summary = args.get("summary") or "生成/更新 index.html"
+            try:
+                res = self.workspace_mgr.write_code(project_id, html, summary=summary)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc), "summary": f"写入失败：{exc}"}, None
+            event = {
+                "type": "code_updated",
+                "version": res["version"],
+                "line_count": res["line_count"],
+                "summary": summary,
+            }
+            res["summary"] = f"已写入 index.html（v{res['version']}，{res['line_count']} 行）"
+            return res, event
+
+        if name == "patch_file":
+            summary = args.get("summary") or "局部修改"
+            edits = args.get("edits")
+            if isinstance(edits, list) and edits:
+                res = self.workspace_mgr.patch_code_batch(project_id, edits, summary=summary)
+                if not res.get("ok"):
+                    res["summary"] = res.get("error", "批量局部修改失败")
+                    return res, None
+                event = {
+                    "type": "code_updated",
+                    "version": res["version"],
+                    "line_count": res["line_count"],
+                    "summary": summary,
+                }
+                res["summary"] = f"批量修改 {res.get('applied_edits', len(edits))} 处成功（v{res['version']}，{res['line_count']} 行）"
+                return res, event
+
+            old_str = args.get("old_str", "")
+            new_str = args.get("new_str", "")
+            res = self.workspace_mgr.patch_code(project_id, old_str, new_str, summary=summary)
+            if not res.get("ok"):
+                res["summary"] = res.get("error", "局部修改失败")
+                return res, None
+            event = {
+                "type": "code_updated",
+                "version": res["version"],
+                "line_count": res["line_count"],
+                "summary": summary,
+            }
+            res["summary"] = f"局部修改成功（v{res['version']}，{res['line_count']} 行）"
+            return res, event
+
+        if name == "validate_html":
+            code = self.workspace_mgr.read_code(project_id, with_line_numbers=False)
+            res = self.workspace_mgr.validate_html(code)
+            if res["ok"]:
+                warn_tip = f"，{len(res['warnings'])} 条建议" if res["warnings"] else ""
+                res["summary"] = f"校验通过（{res['line_count']} 行{warn_tip}）"
+            else:
+                res["summary"] = f"发现 {len(res['errors'])} 个问题：" + "；".join(res["errors"][:2])
+            return res, None
+
+        return {"ok": False, "error": f"未知工具: {name}", "summary": f"未知工具: {name}"}, None
+
+    async def run_stream(
+        self,
+        project_id: str,
+        user_message: str,
+        mode: str,
+        llm_config: dict[str, str],
+        is_runtime_fix: bool = False,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """以异步事件流的方式执行单 Agent ReAct 循环。"""
+        if not llm_config.get("base_url") and self._client_factory is None:
+            yield {
+                "type": "error",
+                "message": "模型接口地址无效或不受支持，请检查设置中的接口地址。",
+            }
+            return
+        if not llm_config.get("api_key") and self._client_factory is None:
+            yield {
+                "type": "error",
+                "message": "尚未配置 AI 模型密钥，请点击左下角设置图标，在「模型配置」中填写后即可开始。",
+            }
+            return
+
+        # 更新项目标题（若仍为默认标题且不是自动修 Bug）
+        meta = self.workspace_mgr.get_meta(project_id)
+        if not is_runtime_fix and meta.get("title") in {"未命名项目", "未铭神谕", "", None}:
+            auto_title = clean_prompt_title(user_message)
+            if auto_title:
+                self.workspace_mgr.update_meta(project_id, title=auto_title, mode=mode)
+        elif mode in {"auto", "game", "app"} and meta.get("mode") != mode:
+            self.workspace_mgr.update_meta(project_id, mode=mode)
+
+        messages = self._build_history_messages(project_id, user_message, mode, is_runtime_fix)
+        display_user_msg = f"自动修复预览报错：{user_message[:200]}" if is_runtime_fix else user_message
+        self.workspace_mgr.append_message(project_id, "user", display_user_msg)
+
+        steps_log: list[dict[str, Any]] = []
+        any_tool_called = False
+        final_reply = ""
+        client = self._create_client(llm_config)
+
+        try:
+            yield {
+                "type": "status",
+                "message": "正在分析报错并定位代码…" if is_runtime_fix else "正在理解需求并规划页面…",
+            }
+
+            for step_idx in range(1, MAX_REACT_STEPS + 1):
+                msg_content = ""
+                reasoning = ""
+                tool_calls_list: list[Any] = []
+                raw_response_for_usage: Any = None
+
+                # 真实接口优先使用 stream=True，模型刚输出工具名就立刻通知前端切换动效（转述/解读/验证神谕）
+                if self._client_factory is None:
+                    stream_ok = False
+                    try:
+                        try:
+                            stream = await client.chat.completions.create(
+                                model=llm_config["model"],
+                                messages=messages,
+                                tools=TOOLS,
+                                tool_choice="auto",
+                                temperature=0.3,
+                                stream=True,
+                                stream_options={"include_usage": True},
+                            )
+                        except Exception:
+                            stream = await client.chat.completions.create(
+                                model=llm_config["model"],
+                                messages=messages,
+                                tools=TOOLS,
+                                tool_choice="auto",
+                                temperature=0.3,
+                                stream=True,
+                            )
+
+                        content_parts: list[str] = []
+                        reasoning_parts: list[str] = []
+                        tc_map: dict[int, dict[str, str]] = {}
+                        announced_tools: set[int] = set()
+                        usage_chunk: Any = None
+
+                        async for chunk in stream:
+                            stream_ok = True
+                            if getattr(chunk, "usage", None) is not None:
+                                usage_chunk = chunk
+                            choices = getattr(chunk, "choices", None) or []
+                            if not choices:
+                                continue
+                            delta = getattr(choices[0], "delta", None)
+                            if delta is None:
+                                continue
+
+                            d_reason = _get_message_reasoning(delta)
+                            if d_reason:
+                                reasoning_parts.append(d_reason)
+
+                            d_content = getattr(delta, "content", None)
+                            if d_content:
+                                content_parts.append(d_content)
+
+                            d_tcs = getattr(delta, "tool_calls", None) or []
+                            for dtc in d_tcs:
+                                idx = int(getattr(dtc, "index", 0) or 0)
+                                slot = tc_map.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                                if getattr(dtc, "id", None):
+                                    slot["id"] = dtc.id
+                                fn = getattr(dtc, "function", None)
+                                if fn is not None:
+                                    if getattr(fn, "name", None):
+                                        slot["name"] += fn.name
+                                    if getattr(fn, "arguments", None):
+                                        slot["arguments"] += fn.arguments
+                                if slot["name"] in {"read_file", "write_file", "patch_file", "validate_html"} and idx not in announced_tools:
+                                    announced_tools.add(idx)
+                                    yield {"type": "activity", "tool": slot["name"]}
+
+                        msg_content = "".join(content_parts)
+                        reasoning = "".join(reasoning_parts).strip()
+                        raw_response_for_usage = usage_chunk
+                        for idx in sorted(tc_map.keys()):
+                            item = tc_map[idx]
+                            tool_calls_list.append(
+                                type(
+                                    "_StreamTC",
+                                    (),
+                                    {
+                                        "id": item["id"] or f"call_{step_idx}_{idx}",
+                                        "function": type(
+                                            "_StreamFn",
+                                            (),
+                                            {"name": item["name"], "arguments": item["arguments"]},
+                                        )(),
+                                    },
+                                )()
+                            )
+                    except Exception:
+                        if stream_ok:
+                            raise
+
+                if not (self._client_factory is None and (msg_content or reasoning or tool_calls_list)):
+                    response = await client.chat.completions.create(
+                        model=llm_config["model"],
+                        messages=messages,
+                        tools=TOOLS,
+                        tool_choice="auto",
+                        temperature=0.3,
+                    )
+                    choice = response.choices[0]
+                    msg = choice.message
+                    raw_response_for_usage = response
+                    reasoning = _get_message_reasoning(msg)
+                    tool_calls_list = list(getattr(msg, "tool_calls", None) or [])
+                    msg_content = msg.content or ""
+
+                out_preview = msg_content + "".join(
+                    (tc.function.arguments or "") for tc in tool_calls_list
+                )
+                self._record_usage(
+                    project_id=project_id,
+                    model=llm_config["model"],
+                    action="fix_runtime" if is_runtime_fix else "chat",
+                    response=raw_response_for_usage,
+                    messages=messages,
+                    output_text=out_preview,
+                )
+
+                if reasoning and _is_user_readable_thought(reasoning):
+                    yield {"type": "thinking", "content": reasoning}
+                    steps_log.append({"type": "thinking", "content": reasoning[:600]})
+
+                tool_calls = tool_calls_list
+                assistant_content = msg_content
+
+                if tool_calls:
+                    any_tool_called = True
+                    # 如有面向用户可读的中文伴随说明，再推送给用户作为过程思考
+                    if assistant_content.strip() and _is_user_readable_thought(assistant_content):
+                        yield {"type": "thinking", "content": assistant_content.strip()}
+                        steps_log.append({"type": "thinking", "content": assistant_content.strip()[:400]})
+
+                    # 将助手工具调用消息写入上下文
+                    assistant_payload: dict[str, Any] = {
+                        "role": "assistant",
+                        "content": assistant_content or None,
+                        "tool_calls": [
+                            {
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.function.name,
+                                    "arguments": tc.function.arguments or "{}",
+                                },
+                            }
+                            for tc in tool_calls
+                        ],
+                    }
+                    messages.append(assistant_payload)
+
+                    for tc in tool_calls:
+                        t_name = tc.function.name
+                        raw_args = tc.function.arguments or "{}"
+                        try:
+                            parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                        except json.JSONDecodeError:
+                            parsed_args = {}
+
+                        args_preview = _summarize_args(t_name, parsed_args)
+                        yield {"type": "tool_call", "name": t_name, "args_preview": args_preview}
+                        # 本地极速工具（读取/校验）在真实运行时留 0.55s 展示动效，避免 1ms 一闪而过
+                        if self._client_factory is None and t_name in {"read_file", "validate_html"}:
+                            await asyncio.sleep(0.55)
+
+                        tool_result, code_event = self._execute_tool(project_id, t_name, parsed_args)
+                        ok = bool(tool_result.get("ok", False))
+                        summary = tool_result.get("summary", "执行完成" if ok else "执行失败")
+
+                        yield {
+                            "type": "tool_result",
+                            "name": t_name,
+                            "ok": ok,
+                            "summary": summary,
+                        }
+                        steps_log.append(
+                            {
+                                "type": "tool",
+                                "name": t_name,
+                                "args_preview": args_preview,
+                                "ok": ok,
+                                "summary": summary,
+                            }
+                        )
+
+                        if code_event is not None:
+                            yield code_event
+
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc.id,
+                                "content": json.dumps(tool_result, ensure_ascii=False),
+                            }
+                        )
+
+                    if step_idx < MAX_REACT_STEPS:
+                        yield {"type": "status", "message": "正在检查并完善代码…"}
+                    continue
+
+                # 无工具调用：说明模型给出了最终答复
+                if not any_tool_called:
+                    extracted_html, cleaned_text = _extract_html_fallback(assistant_content)
+                    if extracted_html:
+                        res = self.workspace_mgr.write_code(project_id, extracted_html, summary="生成初始版本")
+                        val = self.workspace_mgr.validate_html(extracted_html)
+                        yield {
+                            "type": "tool_call",
+                            "name": "write_file",
+                            "args_preview": f"保存作品内容（{res['line_count']} 行）",
+                        }
+                        yield {
+                            "type": "tool_result",
+                            "name": "write_file",
+                            "ok": True,
+                            "summary": f"已保存为 v{res['version']}",
+                        }
+                        yield {
+                            "type": "code_updated",
+                            "version": res["version"],
+                            "line_count": res["line_count"],
+                            "summary": "生成初始版本",
+                        }
+                        yield {
+                            "type": "tool_result",
+                            "name": "validate_html",
+                            "ok": val["ok"],
+                            "summary": "校验通过" if val["ok"] else "；".join(val["errors"][:2]),
+                        }
+                        steps_log.append(
+                            {
+                                "type": "tool",
+                                "name": "write_file",
+                                "args_preview": f"保存作品内容（{res['line_count']} 行）",
+                                "ok": True,
+                                "summary": f"已保存为 v{res['version']}",
+                            }
+                        )
+                        final_reply = cleaned_text or "已为你生成并保存页面，可在右侧预览区直接体验！"
+                    else:
+                        final_reply = assistant_content.strip() or "已完成处理。"
+                else:
+                    final_reply = assistant_content.strip() or "已完成修改并保存到工作区，请在右侧预览区查看效果。"
+
+                yield {"type": "assistant_delta", "content": final_reply}
+                break
+            else:
+                final_reply = "已达到单轮最大工具执行步数（8 步），当前版本已保存，你可以查看预览后继续提修改需求。"
+                yield {"type": "assistant_delta", "content": final_reply}
+
+        except Exception as exc:
+            error_msg = f"调用大模型或执行工具时出错：{exc}"
+            yield {"type": "error", "message": error_msg}
+            return
+
+        current_meta = self.workspace_mgr.get_meta(project_id)
+        self.workspace_mgr.append_message(project_id, "assistant", final_reply, steps=steps_log)
+        yield {
+            "type": "done",
+            "reply": final_reply,
+            "version": current_meta.get("current_version", 0),
+            "title": current_meta.get("title", "未命名项目"),
+        }
+
+    async def polish_prompt(
+        self,
+        raw_prompt: str,
+        mode: str,
+        llm_config: dict[str, str],
+    ) -> str:
+        if not llm_config.get("api_key") and self._client_factory is None:
+            raise ValueError("尚未配置大模型 API Key，请先在右上角「模型配置」中填写。")
+        client = self._create_client(llm_config)
+        mode_hint = {"game": "H5 小游戏", "app": "轻量 Web App / 工具"}.get(mode, "自动识别类型（小游戏或轻量 App）")
+        polish_msgs = [
+            {"role": "system", "content": POLISH_SYSTEM_PROMPT},
+            {"role": "user", "content": f"目标类型：{mode_hint}\n原始需求：{raw_prompt.strip()}"},
+        ]
+        response = await client.chat.completions.create(
+            model=llm_config["model"],
+            messages=polish_msgs,
+            temperature=0.5,
+        )
+        out_text = (response.choices[0].message.content or "").strip()
+        self._record_usage(
+            project_id="polish",
+            model=llm_config["model"],
+            action="polish",
+            response=response,
+            messages=polish_msgs,
+            output_text=out_text,
+        )
+        return out_text or raw_prompt.strip()

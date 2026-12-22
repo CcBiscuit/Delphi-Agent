@@ -1,0 +1,44 @@
+services:
+  delphi:
+    build: .
+    image: delphi-coding-agent:latest
+    container_name: delphi
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      DELPHI_WORKSPACES_DIR: "/app/workspaces"
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    volumes:
+      - ./workspaces:/app/workspaces
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 可选：若在云服务器上绑定了自有域名，执行 `docker compose --profile https up -d` 自动签发免费 HTTPS 证书
+  caddy:
+    image: caddy:2-alpine
+    container_name: delphi-caddy
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - delphi
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DELPHI_DOMAIN: "${DELPHI_DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,553 @@
+"""Coding Agent MVP (Route A) 自动化冒烟验收脚本。
+
+使用确定性 Mock LLM Client（无需真实 API Key），验证：
+1. 健康检查接口
+2. 项目 CRUD
+3. WorkspaceManager 版本快照 / patch_code 唯一匹配 / 回滚
+4. validate_html 静态完整性校验
+5. ReAct Agent SSE 工具调用闭环（write_file -> validate_html -> 最终回复）
+6. 无工具调用时的 Markdown HTML 兜底提取
+7. 运行时报错自动修复闭环（/fix-runtime -> patch_file）
+8. 预览注入报错监听脚本 vs 发布版纯净 HTML
+9. HTML 附件下载与项目删除清理
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from app import main as app_main
+from app.agent import CodingAgent
+from app.auth import AuthManager
+from app.cover import sanitize_svg
+from app.icarus import IcarusLeaderboardManager
+from app.market import MarketManager
+from app.usage import UsageTracker
+from app.workspace import WorkspaceManager
+
+SAMPLE_HTML_V1 = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>测试小游戏</title>
+</head>
+<body>
+  <h1 id="title">Hello Game</h1>
+  <script>
+    console.log("game ready");
+  </script>
+</body>
+</html>"""
+
+SAMPLE_HTML_BUGGY = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Buggy Game</title>
+</head>
+<body>
+  <h1 id="title">Buggy</h1>
+  <script>
+    nonExistentFunc();
+  </script>
+</body>
+</html>"""
+
+
+class MockCompletions:
+    def __init__(self, script_responses: list[SimpleNamespace]) -> None:
+        self._responses = list(script_responses)
+        self._idx = 0
+
+    async def create(self, **kwargs) -> SimpleNamespace:
+        if self._idx >= len(self._responses):
+            return _msg_response("已完成。")
+        resp = self._responses[self._idx]
+        self._idx += 1
+        return resp
+
+
+class MockClient:
+    def __init__(self, script_responses: list[SimpleNamespace]) -> None:
+        self.chat = SimpleNamespace(completions=MockCompletions(script_responses))
+
+
+def _tool_call_response(calls: list[tuple[str, str, dict]]) -> SimpleNamespace:
+    tcs = [
+        SimpleNamespace(
+            id=cid,
+            function=SimpleNamespace(name=name, arguments=json.dumps(args, ensure_ascii=False)),
+        )
+        for cid, name, args in calls
+    ]
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=tcs))]
+    )
+
+
+def _msg_response(content: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content, tool_calls=None))]
+    )
+
+
+def _parse_sse(raw_text: str) -> list[dict]:
+    events: list[dict] = []
+    for block in raw_text.split("\n\n"):
+        line = block.strip()
+        if line.startswith("data:"):
+            events.append(json.loads(line[5:].strip()))
+    return events
+
+
+def run_all_tests() -> None:
+    tmp_dir = Path(tempfile.mkdtemp(prefix="coding_agent_mvp_test_"))
+    orig_ws = app_main.workspace_mgr
+    orig_agent = app_main.coding_agent
+    orig_market = app_main.market_mgr
+    orig_usage = app_main.usage_tracker
+    orig_auth = app_main.auth_mgr
+    orig_icarus = app_main.icarus_mgr
+
+    try:
+        ws = WorkspaceManager(root_dir=tmp_dir)
+        usage = UsageTracker(root_dir=tmp_dir)
+        mkt = MarketManager(root_dir=tmp_dir)
+        icarus = IcarusLeaderboardManager(root_dir=tmp_dir)
+        auth = AuthManager(
+            db_path=tmp_dir / "_auth.db",
+            avatars_dir=tmp_dir / "_avatars",
+            code_cooldown_seconds=0,
+        )
+        app_main.workspace_mgr = ws
+        app_main.usage_tracker = usage
+        app_main.market_mgr = mkt
+        app_main.auth_mgr = auth
+        app_main.icarus_mgr = icarus
+        app_main.rate_limiter.reset()
+        client = TestClient(app_main.app)
+
+        def _solve_challenge() -> str:
+            ch = client.post("/api/auth/challenge").json()
+            assert ch["mode"] == "builtin"
+            bad = client.post(
+                "/api/auth/challenge/verify",
+                json={"challenge_id": ch["challenge_id"], "slider_pct": 5.0},
+            )
+            assert bad.status_code == 400
+            ok = client.post(
+                "/api/auth/challenge/verify",
+                json={"challenge_id": ch["challenge_id"], "slider_pct": ch["target_pct"]},
+            )
+            assert ok.status_code == 200 and ok.json()["ok"] is True
+            return ok.json()["human_token"]
+
+        def _register_user(email: str, password: str, name: str, claim_guest_id: str = "") -> dict:
+            chk = client.post("/api/auth/check-email", json={"email": email})
+            assert chk.status_code == 200 and chk.json()["exists"] is False
+            ht = _solve_challenge()
+            sc = client.post(
+                "/api/auth/send-code",
+                json={"email": email, "human_token": ht, "purpose": "register"},
+            )
+            assert sc.status_code == 200 and sc.json()["delivery"] == "simulated"
+            code = sc.json()["dev_code"]
+            reg = client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": password,
+                    "code": code,
+                    "display_name": name,
+                    "claim_guest_id": claim_guest_id,
+                },
+            )
+            assert reg.status_code == 200, reg.text
+            return reg.json()
+
+        # 1. 健康检查与首页
+        r = client.get("/api/health")
+        assert r.status_code == 200, r.text
+        health = r.json()
+        assert health["status"] == "ok"
+        assert "llm_configured" in health and "github_deploy_configured" in health
+        r_home = client.get("/")
+        assert r_home.status_code == 200 and "Delphi" in r_home.text
+        r_logo = client.get("/assets/delphi-logo.svg")
+        assert r_logo.status_code == 200 and "image/svg+xml" in r_logo.headers.get("content-type", "")
+        print("[PASS] 1. 健康检查、Delphi 首页与艺术字 Logo 资源加载正常")
+
+        # 2. 项目 CRUD
+        r = client.post("/api/projects", json={"title": "冒烟测试项目", "mode": "game"})
+        assert r.status_code == 200, r.text
+        pid = r.json()["meta"]["id"]
+        assert any(p["id"] == pid for p in client.get("/api/projects").json()["projects"])
+        assert client.get(f"/api/projects/{pid}").status_code == 200
+        # 路径穿越防护
+        assert client.get("/api/projects/..%2Fetc").status_code in {400, 404}
+        print("[PASS] 2. 项目 CRUD 与路径安全校验通过")
+
+        # 3. WorkspaceManager 版本与 patch_code
+        w1 = ws.write_code(pid, SAMPLE_HTML_V1, summary="初始版本")
+        assert w1["version"] == 1
+        p_ok = ws.patch_code(pid, "Hello Game", "Hello Snake", summary="改标题")
+        assert p_ok["ok"] and p_ok["version"] == 2
+        assert "Hello Snake" in ws.read_code(pid)
+
+        p_miss = ws.patch_code(pid, "NOT_EXISTS_TOKEN", "X")
+        assert not p_miss["ok"] and "未在 index.html 中找到" in p_miss["error"]
+        assert "Hello Snake" in ws.read_code(pid)  # 未破坏原文件
+
+        p_dup = ws.patch_code(pid, "script", "X")
+        assert not p_dup["ok"] and "不够唯一" in p_dup["error"]
+
+        rb = ws.rollback(pid, 1)
+        assert rb["meta"]["current_version"] == 3
+        assert "Hello Game" in rb["code"]
+        print("[PASS] 3. 版本快照、patch_code 精确替换与无损回滚通过")
+
+        # 4. validate_html 静态校验
+        assert ws.validate_html(SAMPLE_HTML_V1)["ok"] is True
+        assert ws.validate_html("<!DOCTYPE html><html><body><div>truncated")["ok"] is False
+        assert ws.validate_html("```html\n" + SAMPLE_HTML_V1 + "\n```")["ok"] is False
+        assert ws.validate_html("")["ok"] is False
+        print("[PASS] 4. validate_html 静态检查逻辑通过")
+
+        # 5. Mock ReAct Agent 工具调用 SSE 闭环
+        pid_react = client.post("/api/projects", json={"title": "未命名项目", "mode": "game"}).json()["meta"]["id"]
+        mock_react = MockClient(
+            [
+                _tool_call_response([("tc_1", "write_file", {"content": SAMPLE_HTML_V1, "summary": "生成测试游戏"})]),
+                _tool_call_response([("tc_2", "validate_html", {})]),
+                _msg_response("已为你生成测试小游戏并通过校验！"),
+            ]
+        )
+        app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_react, usage_tracker=usage)
+
+        r_chat = client.post(
+            f"/api/projects/{pid_react}/chat",
+            json={"message": "帮我做一个测试小游戏", "mode": "game"},
+        )
+        assert r_chat.status_code == 200
+        events = _parse_sse(r_chat.text)
+        types = [e["type"] for e in events]
+        assert "tool_call" in types and "tool_result" in types and "code_updated" in types and "done" in types
+        assert ws.get_meta(pid_react)["current_version"] == 1
+        assert ws.get_meta(pid_react)["title"] == "测试小游戏"
+        print("[PASS] 5. ReAct Agent SSE 工具调用闭环通过")
+
+        # 6. Mock 兜底 HTML 文本提取
+        pid_fb = client.post("/api/projects", json={"title": "兜底提取测试", "mode": "auto"}).json()["meta"]["id"]
+        mock_fb = MockClient([_msg_response("这是你要的页面：\n```html\n" + SAMPLE_HTML_V1 + "\n```\n请查收。")])
+        app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_fb)
+        r_fb = client.post(f"/api/projects/{pid_fb}/chat", json={"message": "写一个页面", "mode": "auto"})
+        fb_events = _parse_sse(r_fb.text)
+        assert any(e["type"] == "code_updated" for e in fb_events)
+        assert "Hello Game" in ws.read_code(pid_fb)
+        print("[PASS] 6. 无工具调用 HTML 兜底提取通过")
+
+        # 7. 运行时报错自动修复闭环
+        ws.write_code(pid_fb, SAMPLE_HTML_BUGGY, summary="写入含报错版本")
+        mock_fix = MockClient(
+            [
+                _tool_call_response([("fx_1", "read_file", {"with_line_numbers": True})]),
+                _tool_call_response([("fx_2", "patch_file", {"old_str": "nonExistentFunc();", "new_str": "console.log('fixed');", "summary": "修复未定义函数"})]),
+                _tool_call_response([("fx_3", "validate_html", {})]),
+                _msg_response("已定位并修复 nonExistentFunc 未定义报错。"),
+            ]
+        )
+        app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_fix)
+        r_fix = client.post(
+            f"/api/projects/{pid_fb}/fix-runtime",
+            json={"error_message": "ReferenceError: nonExistentFunc is not defined", "mode": "game"},
+        )
+        fix_events = _parse_sse(r_fix.text)
+        assert any(e["type"] == "code_updated" for e in fix_events)
+        assert "console.log('fixed');" in ws.read_code(pid_fb)
+        print("[PASS] 7. 运行时报错自动修复闭环（/fix-runtime）通过")
+
+        # 8. 预览注入监控脚本 vs 发布版纯净 HTML
+        r_prev = client.get(f"/preview/{pid_fb}/")
+        assert r_prev.status_code == 200
+        assert "PREVIEW_RUNTIME_ERROR" in r_prev.text
+
+        assert client.get(f"/published/{pid_fb}/").status_code == 404
+        r_dep = client.post(f"/api/projects/{pid_fb}/deploy", json={})
+        assert r_dep.status_code == 200 and r_dep.json()["ok"] is True
+        assert r_dep.json()["is_public_deployment"] is False
+
+        # 反代 X-Forwarded-* 公网域名识别与防 Host 注入校验
+        r_dep_pub = client.post(
+            f"/api/projects/{pid_fb}/deploy",
+            json={},
+            headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "delphi.example.com"},
+        )
+        assert r_dep_pub.status_code == 200
+        dep_pub_data = r_dep_pub.json()
+        assert dep_pub_data["is_public_deployment"] is True
+        assert dep_pub_data["public_url"] == f"https://delphi.example.com/published/{pid_fb}/"
+        assert dep_pub_data["lan_url"] == dep_pub_data["public_url"]
+
+        r_dep_bad = client.post(
+            f"/api/projects/{pid_fb}/deploy",
+            json={},
+            headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "evil.com/inject"},
+        )
+        assert r_dep_bad.status_code == 200
+        assert "evil.com" not in (r_dep_bad.json().get("local_url") or "")
+
+        r_pub = client.get(f"/published/{pid_fb}/")
+        assert r_pub.status_code == 200
+        assert "PREVIEW_RUNTIME_ERROR" not in r_pub.text
+        assert "console.log('fixed');" in r_pub.text
+        print("[PASS] 8. 预览注入监控脚本 & 发布版纯净快照隔离通过")
+
+        # 9. 项目目录树与单文件安全读取
+        r_files = client.get(f"/api/projects/{pid_fb}/files")
+        assert r_files.status_code == 200
+        tree = r_files.json()["files"]
+        top_names = [n["name"] for n in tree]
+        assert "index.html" in top_names and "versions" in top_names and "published" in top_names
+        r_one = client.get(f"/api/projects/{pid_fb}/file", params={"path": "published/index.html"})
+        assert r_one.status_code == 200 and "console.log('fixed');" in r_one.json()["content"]
+        assert client.get(f"/api/projects/{pid_fb}/file", params={"path": "../meta.json"}).status_code == 400
+        print("[PASS] 9. 项目目录树列表与安全文件读取接口通过")
+
+        # 10. 用户认证体系、双模人机/邮箱核验、头像上传与多用户项目隔离
+        guest_headers = {"X-Guest-Id": "guest_alpha_1"}
+        r_guest_proj = client.post(
+            "/api/projects",
+            json={"title": "访客体验项目", "mode": "game"},
+            headers=guest_headers,
+        )
+        assert r_guest_proj.status_code == 200
+        guest_pid = r_guest_proj.json()["meta"]["id"]
+
+        # 访客在市场互动（点赞/评论/发布）应被 401 拦截引导登录
+        r_mkt_guest = client.get("/api/market", params={"tab": "recommend"}, headers=guest_headers)
+        assert r_mkt_guest.status_code == 200 and len(r_mkt_guest.json()["items"]) >= 6
+        seed_item = r_mkt_guest.json()["items"][0]
+        seed_id = seed_item["id"]
+        assert client.post(f"/api/market/{seed_id}/like", json={}).status_code == 401
+        assert client.post(f"/api/market/{seed_id}/comments", json={"content": "未登录评论"}).status_code == 401
+        assert client.post("/api/market/publish", json={"project_id": pid_fb}).status_code == 401
+
+        # Alice 完成两步注册并自动认领访客与历史本地项目
+        alice_auth = _register_user("alice@delphi.dev", "secret123", "林同学", claim_guest_id="guest_alpha_1")
+        alice_headers = {"Authorization": f"Bearer {alice_auth['token']}"}
+        assert guest_pid in alice_auth["claimed_projects"]
+        assert pid_fb in alice_auth["claimed_projects"]
+        assert client.get("/api/auth/me", headers=alice_headers).json()["authenticated"] is True
+
+        # Bob 注册为独立账号：看不到 Alice 的私有项目且无法跨账号访问
+        bob_auth = _register_user("bob@delphi.dev", "bobpass99", "小雅")
+        bob_headers = {"Authorization": f"Bearer {bob_auth['token']}"}
+        assert client.get("/api/projects", headers=bob_headers).json()["projects"] == []
+        assert client.get(f"/api/projects/{pid_fb}", headers=bob_headers).status_code == 403
+        assert client.delete(f"/api/projects/{pid_fb}", headers=bob_headers).status_code == 403
+
+        # 个人资料修改、PNG 头像上传、修改密码、登出与新密码重登
+        r_prof = client.patch(
+            "/api/auth/profile",
+            json={"display_name": "林同学Pro", "avatar_color": "#426348", "avatar_url": "preset:laurel"},
+            headers=alice_headers,
+        )
+        assert r_prof.status_code == 200 and r_prof.json()["user"]["display_name"] == "林同学Pro"
+        tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+        r_av = client.post(
+            "/api/auth/avatar",
+            json={"data_url": f"data:image/png;base64,{tiny_png_b64}"},
+            headers=alice_headers,
+        )
+        assert r_av.status_code == 200 and r_av.json()["user"]["avatar_url"].startswith("/api/auth/avatars/")
+        assert client.get(r_av.json()["user"]["avatar_url"]).status_code == 200
+
+        assert client.post(
+            "/api/auth/password",
+            json={"old_password": "secret123", "new_password": "newsecret456"},
+            headers=alice_headers,
+        ).status_code == 200
+        assert client.post("/api/auth/logout", headers=alice_headers).status_code == 200
+        assert client.get("/api/auth/me", headers=alice_headers).json()["authenticated"] is False
+
+        ht_login = _solve_challenge()
+        r_relogin = client.post(
+            "/api/auth/login",
+            json={"email": "alice@delphi.dev", "password": "newsecret456", "human_token": ht_login},
+        )
+        assert r_relogin.status_code == 200
+        alice_headers = {"Authorization": f"Bearer {r_relogin.json()['token']}"}
+        print("[PASS] 10. 认证登录注册、人机/邮箱核验、头像上传与多用户项目隔离通过")
+
+        # 11. 作品市场闭环（预置作品封面、试玩、点赞/收藏/足迹、自动生成封面发布、复刻、评论区互动与通知中心）
+        assert seed_item["cover_url"].startswith("/assets/covers/")
+        r_seed_cov = client.get(seed_item["cover_url"])
+        assert r_seed_cov.status_code == 200
+        r_play = client.get(f"/market-play/{seed_id}/")
+        assert r_play.status_code == 200 and "<html" in r_play.text.lower()
+
+        r_lk = client.post(f"/api/market/{seed_id}/like", json={}, headers=alice_headers)
+        assert r_lk.status_code == 200 and r_lk.json()["item"]["liked"] is True
+        r_fv = client.post(f"/api/market/{seed_id}/favorite", json={}, headers=alice_headers)
+        assert r_fv.status_code == 200 and r_fv.json()["item"]["favorited"] is True
+        r_vs = client.post(f"/api/market/{seed_id}/visit", json={}, headers=alice_headers)
+        assert r_vs.status_code == 200
+        assert len(client.get("/api/market", params={"tab": "history"}, headers=alice_headers).json()["items"]) == 1
+
+        # SVG 封面安全过滤校验
+        dirty_svg = '<svg viewBox="0 0 640 360" onclick="alert(1)"><script>alert(1)</script><rect width="640" height="360" fill="#222"/><circle cx="320" cy="180" r="80" fill="#e6c275"/><path d="M100 100 L540 260" stroke="#fff" stroke-width="6"/></svg>'
+        cleaned_svg = sanitize_svg(dirty_svg)
+        assert cleaned_svg is not None and "<script" not in cleaned_svg.lower() and "onclick" not in cleaned_svg.lower()
+
+        # 发布时自动生成封面图
+        mock_cover_llm = MockClient([_msg_response(dirty_svg)])
+        app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_cover_llm, usage_tracker=usage)
+        r_pub_mkt = client.post(
+            "/api/market/publish",
+            json={
+                "project_id": pid_fb,
+                "title": "测试上架作品",
+                "description": "自动化测试上架",
+                "category": "game",
+            },
+            headers=alice_headers,
+        )
+        assert r_pub_mkt.status_code == 200 and r_pub_mkt.json()["ok"] is True
+        pub_item = r_pub_mkt.json()["item"]
+        my_item_id = pub_item["id"]
+        assert pub_item["cover_url"].startswith("/api/market/covers/")
+        r_gen_cov = client.get(pub_item["cover_url"])
+        assert r_gen_cov.status_code == 200 and "image/svg+xml" in r_gen_cov.headers.get("content-type", "")
+        assert "<script" not in r_gen_cov.text.lower()
+        assert len(client.get("/api/market", params={"tab": "mine"}, headers=alice_headers).json()["items"]) == 1
+
+        # 评论区：Bob 评论、Alice 楼中楼回复、点赞评论、通知触发、删除权限校验
+        r_cmt1 = client.post(
+            f"/api/market/{my_item_id}/comments",
+            json={"content": "手感很棒，推荐加一个排行榜！"},
+            headers=bob_headers,
+        )
+        assert r_cmt1.status_code == 200
+        cmt1_id = r_cmt1.json()["comment"]["id"]
+
+        r_reply = client.post(
+            f"/api/market/{my_item_id}/comments",
+            json={
+                "content": "收到，马上安排！",
+                "parent_id": cmt1_id,
+                "reply_to_comment_id": cmt1_id,
+            },
+            headers=alice_headers,
+        )
+        assert r_reply.status_code == 200
+        reply_id = r_reply.json()["comment"]["id"]
+
+        r_cmt_like = client.post(
+            f"/api/market/{my_item_id}/comments/{cmt1_id}/like",
+            json={},
+            headers=alice_headers,
+        )
+        assert r_cmt_like.status_code == 200 and r_cmt_like.json()["comment"]["liked"] is True
+
+        r_cmts = client.get(f"/api/market/{my_item_id}/comments", params={"sort": "hot"}, headers=alice_headers)
+        assert r_cmts.status_code == 200 and r_cmts.json()["total_count"] == 2
+        assert len(r_cmts.json()["comments"][0]["replies"]) == 1
+
+        # 通知中心验证：作品作者 Alice 收到上架 + 评论通知；评论者 Bob 收到回复 + 点赞评论通知
+        r_ntf_owner = client.get("/api/notifications", headers=alice_headers)
+        assert r_ntf_owner.status_code == 200 and r_ntf_owner.json()["unread_count"] >= 2
+        assert any(n["kind"] == "comment" for n in r_ntf_owner.json()["notifications"])
+
+        r_ntf_p2 = client.get("/api/notifications", params={"kind": "comment"}, headers=bob_headers)
+        assert r_ntf_p2.status_code == 200 and any(n["kind"] == "reply" for n in r_ntf_p2.json()["notifications"])
+        r_ntf_p2_like = client.get("/api/notifications", params={"kind": "like"}, headers=bob_headers)
+        assert r_ntf_p2_like.status_code == 200 and any(n["kind"] == "comment_like" for n in r_ntf_p2_like.json()["notifications"])
+
+        r_read = client.post("/api/notifications/read", json={"mark_all": True}, headers=alice_headers)
+        assert r_read.status_code == 200 and r_read.json()["unread_count"] == 0
+
+        assert client.delete(f"/api/market/{my_item_id}/comments/{reply_id}", headers=bob_headers).status_code == 403
+        assert client.delete(f"/api/market/{my_item_id}/comments/{reply_id}", headers=alice_headers).status_code == 200
+
+        r_remix = client.post(f"/api/market/{my_item_id}/remix", headers=bob_headers)
+        assert r_remix.status_code == 200 and "console.log('fixed');" in r_remix.json()["code"]
+        assert r_remix.json()["meta"]["owner_id"] == bob_auth["user"]["id"]
+
+        assert client.delete(f"/api/market/{my_item_id}", headers=bob_headers).status_code == 403
+        assert client.delete(f"/api/market/{my_item_id}", headers=alice_headers).status_code == 200
+        print("[PASS] 11. 作品市场（封面自动生成/试玩/评论互动/通知中心/点赞收藏/复刻下架）闭环通过")
+
+        # 12. 用量统计与工作区概览
+        r_usage = client.get("/api/usage")
+        assert r_usage.status_code == 200 and r_usage.json()["total_calls"] >= 1 and r_usage.json()["total_tokens"] > 0
+        r_stats = client.get("/api/workspace/stats", headers=alice_headers)
+        assert r_stats.status_code == 200 and r_stats.json()["project_count"] >= 2
+        print("[PASS] 12. 用量统计与工作区存储管理接口通过")
+
+        # 13. 下载鉴权（拒绝匿名越权下载私有项目）与清理
+        assert client.get(f"/api/projects/{pid_fb}/download").status_code == 403
+        r_dl = client.get(f"/api/projects/{pid_fb}/download", headers=alice_headers)
+        assert r_dl.status_code == 200
+        assert "attachment" in r_dl.headers.get("content-disposition", "").lower()
+        assert "console.log('fixed');" in r_dl.text
+
+        # 验证批量局部 patch_code_batch（多处编辑原子合并为 1 个版本快照）
+        batch_res = ws.patch_code_batch(
+            pid_fb,
+            [
+                {"old_str": "Buggy Game", "new_str": "Fixed Game"},
+                {"old_str": "console.log('fixed');", "new_str": "console.log('batch-fixed');"},
+            ],
+            summary="批量测试修改",
+        )
+        assert batch_res["ok"] is True and batch_res["applied_edits"] == 2
+        assert "Fixed Game" in ws.read_code(pid_fb) and "batch-fixed" in ws.read_code(pid_fb)
+
+        assert client.delete(f"/api/projects/{pid}", headers=alice_headers).status_code == 200
+        assert client.get(f"/api/projects/{pid}", headers=alice_headers).status_code == 404
+        print("[PASS] 13. HTML 下载与项目删除清理通过")
+
+        # 14. 伊卡洛斯小游戏排行榜与成绩提交校验
+        r_lb0 = client.get("/api/minigame/icarus/leaderboard", headers=alice_headers)
+        assert r_lb0.status_code == 200 and len(r_lb0.json()["entries"]) >= 5
+        r_cheat = client.post(
+            "/api/minigame/icarus/score",
+            json={"score": 80, "duration_ms": 500},
+            headers=alice_headers,
+        )
+        assert r_cheat.status_code == 400
+        r_sub = client.post(
+            "/api/minigame/icarus/score",
+            json={"score": 32, "duration_ms": 18000},
+            headers=alice_headers,
+        )
+        assert r_sub.status_code == 200
+        lb_data = r_sub.json()
+        assert lb_data["is_new_record"] is True and lb_data["my_best"] == 32 and lb_data["my_rank"] == 1
+        print("[PASS] 14. 伊卡洛斯等待小游戏排行榜与反作弊校验通过")
+
+        print("\n全部 14 项冒烟验收测试通过！")
+    finally:
+        app_main.workspace_mgr = orig_ws
+        app_main.coding_agent = orig_agent
+        app_main.market_mgr = orig_market
+        app_main.usage_tracker = orig_usage
+        app_main.auth_mgr = orig_auth
+        app_main.icarus_mgr = orig_icarus
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    run_all_tests()
