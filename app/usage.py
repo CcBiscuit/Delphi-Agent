@@ -147,14 +147,16 @@ class DailyFreeQuotaManager:
                 data = json.loads(self.file_path.read_text(encoding="utf-8"))
                 if isinstance(data, dict) and data.get("date") == today:
                     users = data.get("users")
+                    ip_users = data.get("ip_users")
                     return {
                         "date": today,
                         "global_used": max(0, int(data.get("global_used", 0) or 0)),
                         "users": users if isinstance(users, dict) else {},
+                        "ip_users": ip_users if isinstance(ip_users, dict) else {},
                     }
             except (json.JSONDecodeError, OSError, ValueError):
                 pass
-        return {"date": today, "global_used": 0, "users": {}}
+        return {"date": today, "global_used": 0, "users": {}, "ip_users": {}}
 
     def _save(self, data: dict[str, Any]) -> None:
         self.root_dir.mkdir(parents=True, exist_ok=True)
@@ -245,6 +247,12 @@ class DailyFreeQuotaManager:
             data["global_used"] = global_used + 1
             for k in clean_keys:
                 users[k] = int(users.get(k, 0) or 0) + 1
+            # 记录 IP 与登录用户 ID 的关联，便于管理后台看清每条 IP 对应哪位用户
+            ip_k = next((k for k in clean_keys if k.startswith("ip:")), "")
+            usr_k = next((k for k in clean_keys if k.startswith("usr:")), "")
+            if ip_k and usr_k:
+                ip_users = data.setdefault("ip_users", {})
+                ip_users[ip_k] = usr_k[4:]
             self._save(data)
             return True, "", self._build_status(data, clean_keys, user_limit=user_limit, global_limit=global_limit)
 
@@ -253,8 +261,13 @@ class DailyFreeQuotaManager:
         with self._lock:
             data = self._load(today)
             users: dict[str, int] = data.get("users", {})
+            ip_users: dict[str, str] = data.get("ip_users", {})
             entries = [
-                {"key": k, "count": int(v or 0)}
+                {
+                    "key": k,
+                    "count": int(v or 0),
+                    "linked_user_id": k[4:] if k.startswith("usr:") else ip_users.get(k, ""),
+                }
                 for k, v in sorted(users.items(), key=lambda kv: int(kv[1] or 0), reverse=True)
             ]
             global_used = int(data.get("global_used", 0) or 0)
@@ -268,6 +281,18 @@ class DailyFreeQuotaManager:
                 "entries": entries[:40],
             }
 
+    def reset_key(self, key: str) -> None:
+        clean_key = (key or "").strip()
+        if not clean_key:
+            return
+        today = _today_cn()
+        with self._lock:
+            data = self._load(today)
+            users: dict[str, int] = data.get("users", {})
+            if clean_key in users:
+                users.pop(clean_key, None)
+                self._save(data)
+
     def reset(self) -> None:
         with self._lock:
-            self._save({"date": _today_cn(), "global_used": 0, "users": {}})
+            self._save({"date": _today_cn(), "global_used": 0, "users": {}, "ip_users": {}})

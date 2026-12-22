@@ -5403,10 +5403,16 @@
         : "可通过 FREE_DAILY_* 环境变量开启";
 
       const quotaEntriesHtml = (fq.entries || []).length
-        ? (fq.entries || []).slice(0, 10).map(e => `
-            <div class="flex items-center justify-between text-xs py-1.5 border-b last:border-b-0" style="border-color:var(--hairline);">
-              <span class="font-mono-tech truncate pr-3" style="color:var(--ink-secondary);">${escapeHtml(e.key)}</span>
-              <span class="font-mono-tech font-medium shrink-0" style="color:var(--ink);">${e.count} 次</span>
+        ? (fq.entries || []).slice(0, 15).map(e => `
+            <div class="flex items-center justify-between gap-2 text-xs py-1.5 border-b last:border-b-0" style="border-color:var(--hairline);">
+              <div class="min-w-0 flex-1">
+                <div class="truncate font-medium" style="color:var(--ink);">${escapeHtml(e.label || e.key)}</div>
+                ${e.sub_label ? `<div class="text-[10.5px] font-mono-tech truncate" style="color:var(--ink-muted);">${escapeHtml(e.sub_label)}</div>` : ""}
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="font-mono-tech font-medium" style="color:var(--ink);">${e.count} 次</span>
+                <button type="button" data-qkey="${escapeHtml(e.key)}" data-qlabel="${escapeHtml(e.label || e.key)}" onclick="adminResetQuota(this.dataset.qkey, this.dataset.qlabel)" class="text-[10.5px] px-1.5 py-0.5 rounded border hover:opacity-80 transition" style="border-color:var(--hairline-strong); color:var(--terracotta);">清零</button>
+              </div>
             </div>`).join("")
         : `<div class="text-xs py-3 text-center" style="color:var(--ink-muted);">今日暂无免费配额消耗记录</div>`;
 
@@ -5596,13 +5602,18 @@
       }
     }
 
-    async function adminResetQuota() {
-      if (!confirm("确定重置今日全站免费体验配额计数吗？")) return;
+    async function adminResetQuota(key = "", label = "") {
+      const tip = key ? `确定单独清零「${label || key}」今日的免费配额计数吗？` : "确定重置今日全站免费体验配额计数吗？";
+      if (!confirm(tip)) return;
       try {
-        const resp = await fetch("/api/admin/quota/reset", { method: "POST" });
+        const resp = await fetch("/api/admin/quota/reset", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key: key || "" }),
+        });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "重置失败");
-        showToast("已重置今日免费体验配额");
+        showToast(key ? `已清零 ${label || key} 的今日配额` : "已重置今日免费体验配额");
         await loadAdminOverview(false);
       } catch (err) {
         showToast(err.message);

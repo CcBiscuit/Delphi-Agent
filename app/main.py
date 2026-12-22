@@ -341,6 +341,10 @@ class AdminBanRequest(BaseModel):
     banned: bool = True
 
 
+class AdminResetQuotaRequest(BaseModel):
+    key: str = Field(default="", max_length=120)
+
+
 def _extract_bearer_token(authorization: str | None) -> str:
     raw = (authorization or "").strip()
     if raw.lower().startswith("bearer "):
@@ -1742,6 +1746,24 @@ def admin_get_overview(authorization: str | None = Header(default=None)) -> dict
         user_limit=free_daily_user_limit,
         global_limit=free_daily_global_limit,
     )
+    user_by_id = {u["id"]: u for u in users}
+    for entry in free_quota.get("entries", []):
+        k = str(entry.get("key") or "")
+        uid = str(entry.get("linked_user_id") or "")
+        u_info = user_by_id.get(uid) if uid else None
+        if k.startswith("usr:"):
+            entry["kind"] = "user"
+            entry["label"] = u_info["display_name"] if u_info else k[4:]
+            entry["sub_label"] = u_info["email"] if u_info else "已删除账号"
+        elif k.startswith("ip:"):
+            ip_val = k[3:]
+            entry["kind"] = "ip"
+            entry["label"] = f"{u_info['display_name']}（{ip_val}）" if u_info else f"访客 · {ip_val}"
+            entry["sub_label"] = u_info["email"] if u_info else "未登录访客或登录前调用"
+        else:
+            entry["kind"] = "other"
+            entry["label"] = k
+            entry["sub_label"] = ""
 
     return {
         "admin": {"id": admin["id"], "email": admin["email"], "display_name": admin["display_name"]},
@@ -1809,9 +1831,16 @@ def admin_delete_market_item(
 
 
 @app.post("/api/admin/quota/reset")
-def admin_reset_free_quota(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+def admin_reset_free_quota(
+    body: AdminResetQuotaRequest | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     _require_admin(authorization)
-    free_quota_mgr.reset()
+    target_key = (body.key if body else "").strip()
+    if target_key:
+        free_quota_mgr.reset_key(target_key)
+    else:
+        free_quota_mgr.reset()
     return {
         "ok": True,
         "free_quota": free_quota_mgr.get_admin_snapshot(
