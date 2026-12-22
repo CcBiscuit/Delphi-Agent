@@ -37,7 +37,7 @@ from app.config import (
 from app.cover import generate_auto_cover_svg, sanitize_svg
 from app.deploy import publish_github_pages, publish_local
 from app.icarus import IcarusLeaderboardManager
-from app.market import MarketManager
+from app.market import MarketManager, get_seed_author_profile
 from app.usage import DailyFreeQuotaManager, UsageTracker
 from app.workspace import WorkspaceError, WorkspaceManager
 
@@ -247,6 +247,13 @@ class MarketPublishRequest(BaseModel):
     tag: str = Field(default="原创", max_length=16)
     cover_svg: str | None = None
     cover_source: str = Field(default="")
+    target_item_id: str | None = Field(default=None, max_length=64)
+    publish_as_new: bool = False
+
+
+class DirectMessageSendRequest(BaseModel):
+    recipient_id: str = Field(..., min_length=1, max_length=64)
+    content: str = Field(..., min_length=1, max_length=600)
 
 
 class GenerateCoverRequest(BaseModel):
@@ -773,6 +780,53 @@ def clear_usage_summary(authorization: str | None = Header(default=None)) -> dic
 # ---------------------------------------------------------------------------
 # 作品市场（推荐 / 搜索 / 发布管理 / 点赞 / 收藏 / 足迹 / 复刻）
 # ---------------------------------------------------------------------------
+def _hydrate_market_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """实时关联注册用户最新昵称与头像（含自定义上传头像与古希腊预设徽记）。"""
+    author_ids = [str(it.get("author_id") or "") for it in items]
+    profiles = auth_mgr.get_public_profiles_map(author_ids)
+    for it in items:
+        aid = str(it.get("author_id") or "")
+        prof = profiles.get(aid)
+        if prof:
+            it["author_name"] = prof["display_name"]
+            it["author_color"] = prof["avatar_color"]
+            it["author_avatar"] = prof["avatar_url"]
+        elif aid.startswith("seed-"):
+            sprof = get_seed_author_profile(aid)
+            if sprof:
+                it["author_color"] = sprof["avatar_color"]
+                it["author_avatar"] = sprof["avatar_url"]
+    return items
+
+
+def _hydrate_comments_tree(roots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ids: list[str] = []
+    for root in roots:
+        ids.append(str(root.get("author_id") or ""))
+        for rep in root.get("replies", []):
+            ids.append(str(rep.get("author_id") or ""))
+    profiles = auth_mgr.get_public_profiles_map(ids)
+
+    def _apply(c: dict[str, Any]) -> None:
+        aid = str(c.get("author_id") or "")
+        prof = profiles.get(aid)
+        if prof:
+            c["author_name"] = prof["display_name"]
+            c["author_color"] = prof["avatar_color"]
+            c["author_avatar"] = prof["avatar_url"]
+        elif aid.startswith("seed-"):
+            sprof = get_seed_author_profile(aid)
+            if sprof:
+                c["author_color"] = sprof["avatar_color"]
+                c["author_avatar"] = sprof["avatar_url"]
+
+    for root in roots:
+        _apply(root)
+        for rep in root.get("replies", []):
+            _apply(rep)
+    return roots
+
+
 @app.get("/api/market")
 def list_market_items(
     tab: str = "recommend",
@@ -786,9 +840,8 @@ def list_market_items(
     # 防止匿名请求伪造 query 参数 ?user_id=usr_xxx 窥探他人收藏/点赞/浏览足迹
     safe_fallback = "" if (user_id or "").strip().startswith("usr_") else (user_id or "").strip()
     effective_uid = user["id"] if user else (actor_id or (safe_fallback if tab == "recommend" else ""))
-    return {
-        "items": market_mgr.list_items(user_id=effective_uid, tab=tab, q=q, category=category),
-    }
+    items = market_mgr.list_items(user_id=effective_uid, tab=tab, q=q, category=category)
+    return {"items": _hydrate_market_items(items)}
 
 
 @app.get("/api/market/covers/{filename}")
@@ -858,7 +911,26 @@ async def publish_to_market(
 
         clean_cover = sanitize_svg(body.cover_svg) if body.cover_svg else None
         cover_source = body.cover_source or ("ai" if clean_cover else "")
-        if not clean_cover:
+
+        # 检测是否为原地更新已有作品：若已有封面且用户未重新生成封面，则保留原封面不覆盖
+        updating_existing = False
+        existing_has_cover = False
+        if not body.publish_as_new:
+            if body.target_item_id:
+                try:
+                    ex_item = market_mgr.get_item(body.target_item_id, user_id=user["id"])
+                    if ex_item.get("is_mine"):
+                        updating_existing = True
+                        existing_has_cover = bool(ex_item.get("cover_url"))
+                except (WorkspaceError, FileNotFoundError):
+                    pass
+            else:
+                ex_item = market_mgr.find_existing_for_project(body.project_id, user["id"])
+                if ex_item:
+                    updating_existing = True
+                    existing_has_cover = bool(ex_item.get("cover_url"))
+
+        if not clean_cover and not (updating_existing and existing_has_cover):
             llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
             llm_config = _apply_cover_quota_guard(request, authorization, x_llm_api_key, llm_config)
             clean_cover, cover_source = await generate_auto_cover_svg(
@@ -884,8 +956,11 @@ async def publish_to_market(
             tag=body.tag,
             cover_svg=clean_cover,
             cover_source=cover_source,
+            target_item_id=body.target_item_id,
+            publish_as_new=body.publish_as_new,
         )
-        return {"ok": True, "item": item}
+        _hydrate_market_items([item])
+        return {"ok": True, "item": item, "is_update": bool(item.get("is_update"))}
     except WorkspaceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -903,9 +978,27 @@ def get_market_item(
     safe_fallback = "" if (user_id or "").strip().startswith("usr_") else (user_id or "").strip()
     effective_uid = user["id"] if user else (actor_id or safe_fallback)
     try:
-        return {"item": market_mgr.get_item(item_id, user_id=effective_uid)}
+        item = market_mgr.get_item(item_id, user_id=effective_uid)
+        _hydrate_market_items([item])
+        return {"item": item}
     except WorkspaceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/market/{item_id}/edit")
+def edit_market_item_in_workspace(
+    item_id: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """作者从市场「我的发布」一键回到工作区修改并原地更新。"""
+    user = _require_user(authorization)
+    try:
+        res = market_mgr.open_for_edit(workspace_mgr, item_id=item_id, author_id=user["id"])
+        return {"ok": True, **res}
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -1017,7 +1110,9 @@ def list_market_comments(
     user = _get_current_user(authorization)
     effective_uid = user["id"] if user else ""
     try:
-        return market_mgr.list_comments(item_id, user_id=effective_uid, sort=sort)
+        res = market_mgr.list_comments(item_id, user_id=effective_uid, sort=sort)
+        _hydrate_comments_tree(res.get("comments", []))
+        return res
     except WorkspaceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -1402,7 +1497,25 @@ async def deploy_project(
         "public_url": local_res.get("public_url"),
         "is_public_deployment": is_public,
         "github_error": None,
+        "existing_market_item": None,
+        "my_market_items": [],
     }
+    user = _get_current_user(authorization)
+    if user:
+        ex_item = market_mgr.find_existing_for_project(project_id, user["id"])
+        my_items = market_mgr.list_items_by_author(user["id"], viewer_id=user["id"])
+        result["existing_market_item"] = ex_item
+        result["my_market_items"] = [
+            {
+                "id": it["id"],
+                "title": it["title"],
+                "description": it["description"],
+                "category": it["category"],
+                "cover_url": it["cover_url"],
+                "updated_at": it["updated_at"],
+            }
+            for it in my_items[:20]
+        ]
 
     token = (body.github_token if body else None) or GITHUB_TOKEN
     owner = (body.github_owner if body else None) or GITHUB_OWNER
@@ -1706,3 +1819,73 @@ def admin_reset_free_quota(authorization: str | None = Header(default=None)) -> 
             global_limit=free_daily_global_limit,
         ),
     }
+
+
+# ---------------------------------------------------------------------------
+# 创作者公开主页 & 站内私信（SQLite direct_messages）
+# ---------------------------------------------------------------------------
+@app.get("/api/users/{user_id}/profile")
+def get_creator_public_profile(
+    user_id: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    viewer = _get_current_user(authorization)
+    viewer_id = viewer["id"] if viewer else ""
+    prof = auth_mgr.get_public_profile(user_id)
+    if prof:
+        profile_payload = {
+            "id": prof["id"],
+            "display_name": prof["display_name"],
+            "avatar_color": prof["avatar_color"],
+            "avatar_url": prof["avatar_url"],
+            "created_at": prof["created_at"],
+            "is_seed": False,
+            "is_self": bool(viewer_id and viewer_id == prof["id"]),
+            "can_dm": bool(not prof.get("banned") and viewer_id != prof["id"]),
+        }
+    else:
+        sprof = get_seed_author_profile(user_id)
+        if not sprof:
+            raise HTTPException(status_code=404, detail="创作者不存在")
+        profile_payload = {**sprof, "created_at": "", "is_self": False}
+
+    works = market_mgr.list_items_by_author(user_id, viewer_id=viewer_id)
+    _hydrate_market_items(works)
+    return {"profile": profile_payload, "items": works}
+
+
+@app.get("/api/dm/conversations")
+def list_direct_message_conversations(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    user = _require_user(authorization)
+    return auth_mgr.list_dm_conversations(user["id"])
+
+
+@app.get("/api/dm/messages/{peer_id}")
+def get_direct_messages(
+    peer_id: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = _require_user(authorization)
+    try:
+        return auth_mgr.get_dm_messages(user["id"], peer_id)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/dm/send")
+def send_direct_message(
+    body: DirectMessageSendRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = _require_user(authorization)
+    _enforce_rate_limit("dm", user["id"], limit=30, window_seconds=60.0)
+    try:
+        msg = auth_mgr.send_direct_message(
+            sender_id=user["id"],
+            recipient_id=body.recipient_id,
+            content=body.content,
+        )
+        return {"ok": True, "message": msg}
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

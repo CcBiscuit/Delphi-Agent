@@ -167,6 +167,17 @@ class AuthManager:
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS direct_messages (
+                    id TEXT PRIMARY KEY,
+                    sender_id TEXT NOT NULL,
+                    recipient_id TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    is_read INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dm_pair ON direct_messages(sender_id, recipient_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_dm_recipient ON direct_messages(recipient_id, is_read, created_at);
                 """
             )
             # 平滑迁移老库：补齐 banned 字段
@@ -679,6 +690,7 @@ class AuthManager:
                 return False
             avatar_url = str(row["avatar_url"] or "")
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM direct_messages WHERE sender_id = ? OR recipient_id = ?", (user_id, user_id))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         if avatar_url.startswith("/api/auth/avatars/"):
             fname = avatar_url.rsplit("/", 1)[-1].split("?", 1)[0]
@@ -689,6 +701,174 @@ class AuthManager:
                 except OSError:
                     pass
         return True
+
+    # ------------------------------------------------------------------
+    # 公开创作者资料查询与站内私信（SQLite direct_messages）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _public_profile_brief(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "display_name": row["display_name"],
+            "avatar_color": row["avatar_color"] or "#8C3B2B",
+            "avatar_url": row["avatar_url"] or "",
+            "created_at": row["created_at"],
+            "banned": bool(row["banned"]) if "banned" in row.keys() else False,
+        }
+
+    def get_public_profiles_map(self, user_ids: list[str]) -> dict[str, dict[str, Any]]:
+        clean_ids = [uid for uid in dict.fromkeys(user_ids) if uid and uid.startswith("usr_")]
+        if not clean_ids:
+            return {}
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, display_name, avatar_color, avatar_url, created_at, banned FROM users WHERE id IN ({placeholders})",
+                clean_ids,
+            ).fetchall()
+        return {r["id"]: self._public_profile_brief(r) for r in rows}
+
+    def get_public_profile(self, user_id: str) -> dict[str, Any] | None:
+        clean = (user_id or "").strip()
+        if not clean:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, display_name, avatar_color, avatar_url, created_at, banned FROM users WHERE id = ?",
+                (clean,),
+            ).fetchone()
+        return self._public_profile_brief(row) if row else None
+
+    def send_direct_message(self, *, sender_id: str, recipient_id: str, content: str) -> dict[str, Any]:
+        clean_recipient = (recipient_id or "").strip()
+        text = (content or "").strip()
+        if not text:
+            raise AuthError("私信内容不能为空", status_code=400)
+        if len(text) > 600:
+            raise AuthError("单条私信不能超过 600 字", status_code=400)
+        if not clean_recipient or clean_recipient == sender_id:
+            raise AuthError("不能给自己发送私信", status_code=400)
+
+        now = _now_iso()
+        msg_id = f"dm_{secrets.token_hex(8)}"
+        with self._lock, self._connect() as conn:
+            target = conn.execute(
+                "SELECT id, display_name, avatar_color, avatar_url, created_at, banned FROM users WHERE id = ?",
+                (clean_recipient,),
+            ).fetchone()
+            if not target:
+                raise AuthError("对方不是已注册创作者，暂无法发送私信", status_code=404)
+            if bool(target["banned"]):
+                raise AuthError("对方账号不可用，暂无法发送私信", status_code=403)
+            conn.execute(
+                """
+                INSERT INTO direct_messages (id, sender_id, recipient_id, content, is_read, created_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (msg_id, sender_id, clean_recipient, text, now),
+            )
+            peer = self._public_profile_brief(target)
+        return {
+            "id": msg_id,
+            "sender_id": sender_id,
+            "recipient_id": clean_recipient,
+            "content": text,
+            "is_read": False,
+            "created_at": now,
+            "is_mine": True,
+            "peer": peer,
+        }
+
+    def list_dm_conversations(self, user_id: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, sender_id, recipient_id, content, is_read, created_at
+                FROM direct_messages
+                WHERE sender_id = ? OR recipient_id = ?
+                ORDER BY created_at DESC
+                LIMIT 500
+                """,
+                (user_id, user_id),
+            ).fetchall()
+
+        conv_map: dict[str, dict[str, Any]] = {}
+        total_unread = 0
+        for r in rows:
+            peer_id = r["recipient_id"] if r["sender_id"] == user_id else r["sender_id"]
+            is_incoming_unread = (r["recipient_id"] == user_id) and (not bool(r["is_read"]))
+            if is_incoming_unread:
+                total_unread += 1
+            if peer_id not in conv_map:
+                conv_map[peer_id] = {
+                    "peer_id": peer_id,
+                    "last_message": r["content"],
+                    "last_at": r["created_at"],
+                    "last_from_me": r["sender_id"] == user_id,
+                    "unread_count": 1 if is_incoming_unread else 0,
+                }
+            elif is_incoming_unread:
+                conv_map[peer_id]["unread_count"] += 1
+
+        profiles = self.get_public_profiles_map(list(conv_map.keys()))
+        conversations: list[dict[str, Any]] = []
+        for pid, c in conv_map.items():
+            peer = profiles.get(pid)
+            if not peer:
+                continue
+            conversations.append(
+                {
+                    "peer": peer,
+                    "last_message": c["last_message"],
+                    "last_at": c["last_at"],
+                    "last_from_me": c["last_from_me"],
+                    "unread_count": c["unread_count"],
+                }
+            )
+        conversations.sort(key=lambda x: x["last_at"], reverse=True)
+        return {"conversations": conversations, "total_unread": total_unread}
+
+    def get_dm_messages(self, user_id: str, peer_id: str, limit: int = 80) -> dict[str, Any]:
+        clean_peer = (peer_id or "").strip()
+        if not clean_peer or clean_peer == user_id:
+            raise AuthError("无效的对话对象", status_code=400)
+        with self._lock, self._connect() as conn:
+            peer_row = conn.execute(
+                "SELECT id, display_name, avatar_color, avatar_url, created_at, banned FROM users WHERE id = ?",
+                (clean_peer,),
+            ).fetchone()
+            if not peer_row:
+                raise AuthError("目标用户不存在", status_code=404)
+            # 打开对话自动将对方发来的未读私信标记为已读
+            conn.execute(
+                "UPDATE direct_messages SET is_read = 1 WHERE sender_id = ? AND recipient_id = ? AND is_read = 0",
+                (clean_peer, user_id),
+            )
+            rows = conn.execute(
+                """
+                SELECT id, sender_id, recipient_id, content, is_read, created_at
+                FROM direct_messages
+                WHERE (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (user_id, clean_peer, clean_peer, user_id, max(1, min(200, limit))),
+            ).fetchall()
+            peer = self._public_profile_brief(peer_row)
+
+        msgs = [
+            {
+                "id": r["id"],
+                "sender_id": r["sender_id"],
+                "recipient_id": r["recipient_id"],
+                "content": r["content"],
+                "is_read": bool(r["is_read"]),
+                "created_at": r["created_at"],
+                "is_mine": r["sender_id"] == user_id,
+            }
+            for r in reversed(rows)
+        ]
+        return {"peer": peer, "messages": msgs}
 
     def save_avatar_data_url(self, user_id: str, data_url: str) -> dict[str, Any]:
         raw = (data_url or "").strip()

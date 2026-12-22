@@ -370,6 +370,29 @@ _SEED_CATALOG: list[dict[str, Any]] = [
 
 _SEED_COVER_MAP = {s["id"]: s["cover_url"] for s in _SEED_CATALOG}
 
+_SEED_AUTHOR_PROFILES: dict[str, dict[str, str]] = {
+    "seed-aurelius": {"display_name": "奥勒留", "avatar_color": "#8C3B2B", "avatar_url": "preset:laurel"},
+    "seed-hypatia": {"display_name": "希帕提娅", "avatar_color": "#2E4A62", "avatar_url": "preset:owl"},
+    "seed-archimedes": {"display_name": "阿基米德", "avatar_color": "#9A7634", "avatar_url": "preset:sun"},
+    "seed-clio": {"display_name": "克利俄", "avatar_color": "#5E476B", "avatar_url": "preset:lyre"},
+    "seed-seneca": {"display_name": "塞涅卡", "avatar_color": "#426348", "avatar_url": "preset:laurel"},
+    "seed-socrates": {"display_name": "苏格拉底", "avatar_color": "#6E4B2A", "avatar_url": "preset:owl"},
+}
+
+
+def get_seed_author_profile(author_id: str) -> dict[str, Any] | None:
+    prof = _SEED_AUTHOR_PROFILES.get((author_id or "").strip())
+    if not prof:
+        return None
+    return {
+        "id": author_id,
+        "display_name": prof["display_name"],
+        "avatar_color": prof["avatar_color"],
+        "avatar_url": prof["avatar_url"],
+        "is_seed": True,
+        "can_dm": False,
+    }
+
 
 class MarketManager:
     """Delphi 作品市场管理器（作品、自动封面、评论区互动与通知中心，后端磁盘持久化）。"""
@@ -523,6 +546,9 @@ class MarketManager:
             "cover_source": item.get("cover_source") or "",
             "author_id": item.get("author_id", ""),
             "author_name": item.get("author_name", "Delphi 创作者"),
+            "author_color": item.get("author_color") or _SEED_AUTHOR_PROFILES.get(item.get("author_id", ""), {}).get("avatar_color", "#8C3B2B"),
+            "author_avatar": item.get("author_avatar") or _SEED_AUTHOR_PROFILES.get(item.get("author_id", ""), {}).get("avatar_url", ""),
+            "is_seed": bool(item.get("is_seed", False)),
             # 仅对作品作者本人暴露内部源项目 ID，避免他人借此关联私有工作区
             "source_project_id": item.get("source_project_id") if (user_id and item.get("author_id") == user_id) else None,
             "created_at": item.get("created_at", ""),
@@ -624,6 +650,8 @@ class MarketManager:
         tag: str = "原创",
         cover_svg: str | None = None,
         cover_source: str = "",
+        target_item_id: str | None = None,
+        publish_as_new: bool = False,
     ) -> dict[str, Any]:
         code = workspace_mgr.read_code(project_id, with_line_numbers=False)
         if not code.strip():
@@ -639,10 +667,20 @@ class MarketManager:
         clean_tag = (tag or ("小游戏" if clean_cat == "game" else "应用")).strip()[:12]
         now = _now_iso()
 
-        existing = next(
-            (it for it in items if it.get("source_project_id") == project_id and it.get("author_id") == author_id),
-            None,
-        )
+        existing: dict[str, Any] | None = None
+        if target_item_id and not publish_as_new:
+            clean_tid = self._validate_id(target_item_id)
+            existing = next((it for it in items if it["id"] == clean_tid), None)
+            if not existing:
+                raise FileNotFoundError("目标市场作品不存在")
+            if existing.get("author_id") != author_id:
+                raise WorkspaceError("仅作品发布者可以更新该作品")
+        elif not publish_as_new:
+            existing = next(
+                (it for it in items if it.get("source_project_id") == project_id and it.get("author_id") == author_id),
+                None,
+            )
+
         is_update = existing is not None
         if existing:
             item_id = existing["id"]
@@ -653,6 +691,7 @@ class MarketManager:
                     "category": clean_cat,
                     "tag": clean_tag,
                     "author_name": clean_author,
+                    "source_project_id": project_id,
                     "updated_at": now,
                 }
             )
@@ -699,11 +738,73 @@ class MarketManager:
             actor_color="#B68E40",
             item_id=item_id,
             item_title=clean_title,
-            message="作品已更新并上架市场" if is_update else "作品已自动生成封面并上架市场",
-            snippet=f"《{clean_title}》现已开放社区试玩与评论互动",
+            message="作品已更新（保留全部赞与评论）" if is_update else "作品已自动生成封面并上架市场",
+            snippet=f"《{clean_title}》最新版本已同步至社区市场",
         )
         self._save(data)
-        return self._format_item(target, author_id)
+        formatted = self._format_item(target, author_id)
+        formatted["is_update"] = is_update
+        return formatted
+
+    def find_existing_for_project(self, project_id: str, author_id: str) -> dict[str, Any] | None:
+        if not project_id or not author_id:
+            return None
+        data = self._load()
+        item = next(
+            (it for it in data.get("items", []) if it.get("source_project_id") == project_id and it.get("author_id") == author_id),
+            None,
+        )
+        return self._format_item(item, author_id) if item else None
+
+    def open_for_edit(
+        self,
+        workspace_mgr: WorkspaceManager,
+        *,
+        item_id: str,
+        author_id: str,
+    ) -> dict[str, Any]:
+        """作者从「我的发布」一键回到工作区编辑更新：原项目仍在则直接打开，否则自动拉回可编辑项目并重新绑定。"""
+        clean_id = self._validate_id(item_id)
+        data = self._load()
+        item = next((it for it in data.get("items", []) if it["id"] == clean_id), None)
+        if not item:
+            raise FileNotFoundError("市场作品不存在")
+        if item.get("author_id") != author_id:
+            raise WorkspaceError("仅作品发布者可以编辑更新该作品")
+
+        src_pid = str(item.get("source_project_id") or "").strip()
+        if src_pid:
+            try:
+                if workspace_mgr.can_access_project(src_pid, author_id):
+                    return {"project_id": src_pid, "item_id": clean_id, "reused": True}
+            except (WorkspaceError, FileNotFoundError):
+                pass
+
+        html = self.get_item_html(clean_id)
+        meta = workspace_mgr.create_project(
+            title=item.get("title", "未命名作品"),
+            mode=item.get("category", "game"),
+            owner_id=author_id,
+        )
+        new_pid = meta["id"]
+        workspace_mgr.write_code(new_pid, html, summary=f"从市场拉回编辑《{item.get('title', '未命名作品')}》")
+        workspace_mgr.append_message(
+            new_pid,
+            "assistant",
+            f"已为你载入已发布作品 **《{item.get('title', '未命名作品')}》** 的线上版本。改完后点右上角「发布」，即可原地更新市场作品（原有赞、收藏与评论都会保留）。",
+        )
+        item["source_project_id"] = new_pid
+        self._save(data)
+        return {"project_id": new_pid, "item_id": clean_id, "reused": False}
+
+    def list_items_by_author(self, author_id: str, viewer_id: str = "") -> list[dict[str, Any]]:
+        clean_aid = (author_id or "").strip()
+        if not clean_aid:
+            return []
+        data = self._load()
+        items = [it for it in data.get("items", []) if it.get("author_id") == clean_aid]
+        items.sort(key=lambda x: x.get("updated_at") or x.get("created_at") or "", reverse=True)
+        return [self._format_item(it, viewer_id) for it in items]
 
     def update_item_cover(self, item_id: str, author_id: str, cover_svg: str, cover_source: str = "ai") -> dict[str, Any]:
         clean_id = self._validate_id(item_id)

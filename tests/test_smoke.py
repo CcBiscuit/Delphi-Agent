@@ -598,10 +598,57 @@ def run_all_tests() -> None:
         # 解封 Bob 后可重新登录
         assert client.post(f"/api/admin/users/{bob_auth['user']['id']}/ban", json={"banned": False}, headers=alice_headers).status_code == 200
         ht_unban = _solve_challenge()
-        assert client.post(
+        r_bob_relogin = client.post(
             "/api/auth/login",
             json={"email": "bob@delphi.dev", "password": "bobpass99", "human_token": ht_unban},
-        ).status_code == 200
+        )
+        assert r_bob_relogin.status_code == 200
+        bob_headers = {"Authorization": f"Bearer {r_bob_relogin.json()['token']}"}
+
+        # 17. 作品原地更新（保留赞与封面）、市场作者真实头像、创作者主页与站内私信闭环
+        r_pub_a = client.post(
+            "/api/market/publish",
+            json={"project_id": pid_fb, "title": "原地更新测试v1", "description": "初版", "category": "game"},
+            headers=alice_headers,
+        )
+        assert r_pub_a.status_code == 200
+        item_a = r_pub_a.json()["item"]
+        assert item_a.get("author_avatar") is not None and item_a.get("author_color")
+        orig_cover_url = item_a["cover_url"]
+        # Bob 点赞后，Alice 修改代码并原地更新，验证点赞数与封面完整保留
+        assert client.post(f"/api/market/{item_a['id']}/like", json={}, headers=bob_headers).status_code == 200
+        r_edit = client.post(f"/api/market/{item_a['id']}/edit", headers=alice_headers)
+        assert r_edit.status_code == 200 and r_edit.json()["project_id"] == pid_fb and r_edit.json()["reused"] is True
+        assert client.post(f"/api/market/{item_a['id']}/edit", headers=bob_headers).status_code == 403
+        ws.write_code(pid_fb, SAMPLE_HTML_V1.replace("Hello Game", "Hello Game v2"), summary="升级v2")
+        r_upd_a = client.post(
+            "/api/market/publish",
+            json={"project_id": pid_fb, "target_item_id": item_a["id"], "title": "原地更新测试v2", "description": "新版", "category": "game"},
+            headers=alice_headers,
+        )
+        assert r_upd_a.status_code == 200 and r_upd_a.json()["is_update"] is True
+        upd_item = r_upd_a.json()["item"]
+        assert upd_item["id"] == item_a["id"] and upd_item["likes_count"] == 1 and upd_item["cover_url"] == orig_cover_url
+        assert "Hello Game v2" in mkt.get_item_html(item_a["id"])
+        # 创作者公开主页
+        r_prof = client.get(f"/api/users/{alice_auth['user']['id']}/profile", headers=bob_headers)
+        assert r_prof.status_code == 200 and r_prof.json()["profile"]["can_dm"] is True and len(r_prof.json()["items"]) >= 1
+        # 站内私信：Bob 给 Alice 发私信 -> Alice 未读=1 -> 打开对话自动标已读 -> 未读=0
+        assert client.post("/api/dm/send", json={"recipient_id": alice_auth["user"]["id"], "content": "hi"}).status_code == 401
+        assert client.post("/api/dm/send", json={"recipient_id": bob_auth["user"]["id"], "content": "self"}, headers=bob_headers).status_code == 400
+        r_dm_send = client.post(
+            "/api/dm/send",
+            json={"recipient_id": alice_auth["user"]["id"], "content": "你做的新版很好玩！"},
+            headers=bob_headers,
+        )
+        assert r_dm_send.status_code == 200
+        r_conv_a = client.get("/api/dm/conversations", headers=alice_headers)
+        assert r_conv_a.status_code == 200 and r_conv_a.json()["total_unread"] == 1
+        r_msgs_a = client.get(f"/api/dm/messages/{bob_auth['user']['id']}", headers=alice_headers)
+        assert r_msgs_a.status_code == 200 and len(r_msgs_a.json()["messages"]) == 1
+        assert client.get("/api/dm/conversations", headers=alice_headers).json()["total_unread"] == 0
+        print("[PASS] 17. 作品原地更新、真实作者头像、创作者主页与站内私信闭环通过")
+
         # 管理员重置今日免费配额 & 强下架作品 & 删除测试账号 Bob
         r_rst = client.post("/api/admin/quota/reset", headers=alice_headers)
         assert r_rst.status_code == 200 and r_rst.json()["free_quota"]["global_used"] == 0
@@ -610,7 +657,7 @@ def run_all_tests() -> None:
         assert client.delete(f"/api/admin/users/{bob_auth['user']['id']}", headers=alice_headers).status_code == 200
         print("[PASS] 16. 管理员后台鉴权、封禁踢出会话、下架作品、重置配额与删除账号通过")
 
-        print("\n全部 16 项冒烟验收测试通过！")
+        print("\n全部 17 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent

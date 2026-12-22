@@ -1651,6 +1651,10 @@
             <button id="headerTutorialBtn" onclick="dismissTutorialPointerHint(); openTutorialModal(0)" data-tip="使用教程" class="inline-flex icon-btn !w-7 !h-7 !rounded-lg">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 016.5 3H20v17H6.5A2.5 2.5 0 004 22V5.5z"/><path stroke-linecap="round" d="M8 7h8M8 11h6"/></svg>
             </button>
+            <button id="headerDmBtn" onclick="openDmModal()" data-tip="私信" data-tip-align="right" class="icon-btn !w-7 !h-7 !rounded-lg relative">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6.5A2.5 2.5 0 016.5 4h11A2.5 2.5 0 0120 6.5v8A2.5 2.5 0 0117.5 17H9l-4.2 3.1A.5.5 0 014 19.7V6.5z"/></svg>
+              <span id="dmUnreadBadge" class="hidden absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9.5px] font-semibold flex items-center justify-center leading-none" style="background:var(--terracotta); color:#FFFDF9; box-shadow:0 0 0 2px var(--shell-bg);">0</span>
+            </button>
             <button id="headerNotifBtn" onclick="toggleNotificationDrawer(event)" data-tip="通知" data-tip-align="right" class="icon-btn !w-7 !h-7 !rounded-lg relative">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 6 0 10-12 0v3.2a2 2 0 01-.6 1.4L4 17h5m6 0a3 3 0 11-6 0"/></svg>
               <span id="notifUnreadBadge" class="hidden absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9.5px] font-semibold flex items-center justify-center leading-none" style="background:var(--terracotta); color:#FFFDF9; box-shadow:0 0 0 2px var(--shell-bg);">0</span>
@@ -2247,6 +2251,62 @@
   <!-- ======================================================= -->
   <!-- 羊皮纸翻页式基础功能教程弹窗（6 页：αʹ ~ ζʹ） -->
   <!-- ======================================================= -->
+  <!-- ======================================================= -->
+  <!-- 创作者公开名片弹窗（查看作者头像、简介、Ta 的作品与一键发私信） -->
+  <!-- ======================================================= -->
+  <div id="creatorProfileModal" class="hidden fixed inset-0 bg-[#1B1612]/50 backdrop-blur-[2px] flex items-center justify-center z-[54] p-4" onclick="if(event.target===this) closeCreatorProfileModal()">
+    <div class="w-full max-w-lg max-h-[82vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden" style="background:var(--surface); border-color:var(--hairline-strong);">
+      <div class="px-5 py-4 border-b flex items-center justify-between gap-3 shrink-0" style="background:var(--canvas-bg); border-color:var(--hairline);">
+        <span class="text-sm font-semibold" style="color:var(--ink);">创作者主页</span>
+        <button type="button" onclick="closeCreatorProfileModal()" class="icon-btn !w-7 !h-7">×</button>
+      </div>
+      <div id="creatorProfileBody" class="p-5 overflow-y-auto scroll-thin space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- ======================================================= -->
+  <!-- 站内私信弹窗（双栏会话列表 + 实时聊天对话） -->
+  <!-- ======================================================= -->
+  <div id="dmModal" class="hidden fixed inset-0 bg-[#1B1612]/50 backdrop-blur-[2px] flex items-center justify-center z-[54] p-3 sm:p-4" onclick="if(event.target===this) closeDmModal()">
+    <div class="w-full max-w-3xl h-[min(580px,84vh)] rounded-2xl border shadow-2xl flex flex-col overflow-hidden" style="background:var(--surface); border-color:var(--hairline-strong);">
+      <div class="px-5 py-3.5 border-b flex items-center justify-between gap-2 shrink-0" style="background:var(--canvas-bg); border-color:var(--hairline);">
+        <div class="flex items-center gap-2">
+          <svg class="w-4 h-4" fill="none" stroke="var(--terracotta)" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6.5A2.5 2.5 0 016.5 4h11A2.5 2.5 0 0120 6.5v8A2.5 2.5 0 0117.5 17H9l-4.2 3.1A.5.5 0 014 19.7V6.5z"/></svg>
+          <span class="text-sm font-semibold" style="color:var(--ink);">站内私信</span>
+        </div>
+        <button type="button" onclick="closeDmModal()" class="icon-btn !w-7 !h-7">×</button>
+      </div>
+      <div class="flex-1 flex min-h-0 overflow-hidden">
+        <!-- 左侧会话列表 -->
+        <div id="dmConvPane" class="w-full sm:w-64 shrink-0 border-r flex flex-col overflow-hidden" style="background:var(--canvas-bg); border-color:var(--hairline);">
+          <div class="px-3.5 py-2.5 text-[11px] font-medium border-b flex items-center justify-between" style="border-color:var(--hairline); color:var(--ink-muted);">
+            <span>最近对话</span>
+            <button type="button" onclick="refreshDmConversations(true)" class="hover:opacity-75 transition">刷新</button>
+          </div>
+          <div id="dmConvList" class="flex-1 overflow-y-auto scroll-thin p-2 space-y-1"></div>
+        </div>
+        <!-- 右侧聊天主区 -->
+        <div id="dmChatPane" class="hidden sm:flex flex-1 flex-col min-w-0 overflow-hidden" style="background:var(--surface);">
+          <div id="dmChatHeader" class="px-4 py-2.5 border-b flex items-center justify-between gap-2 shrink-0" style="border-color:var(--hairline);">
+            <div class="flex items-center gap-2 min-w-0">
+              <button type="button" onclick="dmMobileBackToList()" class="sm:hidden icon-btn !w-7 !h-7 shrink-0">←</button>
+              <div id="dmPeerAvatar" class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold overflow-hidden shrink-0" style="background:var(--terracotta); color:#FFFDF9;">D</div>
+              <div id="dmPeerName" class="text-xs font-semibold truncate" style="color:var(--ink);">选择一位创作者开始交流</div>
+            </div>
+            <button id="dmViewPeerWorksBtn" type="button" onclick="openCreatorProfileModal(activeDmPeerId)" class="hidden px-2.5 py-1 text-[11px] rounded-lg border hover:opacity-80 transition shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">Ta 的主页</button>
+          </div>
+          <div id="dmMessagesBox" class="flex-1 overflow-y-auto scroll-thin p-4 space-y-3">
+            <div class="h-full flex items-center justify-center text-xs" style="color:var(--ink-muted);">在市场点击任意创作者头像即可发起私信交流</div>
+          </div>
+          <div id="dmComposerBar" class="hidden px-4 py-3 border-t flex items-end gap-2 shrink-0" style="border-color:var(--hairline); background:var(--canvas-bg);">
+            <textarea id="dmInput" rows="1" maxlength="600" placeholder="输入私信内容，Enter 发送…" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); sendDmMessage();}" class="flex-1 px-3 py-2 text-xs rounded-xl border resize-none focus:outline-none max-h-24" style="background:var(--surface); border-color:var(--hairline-strong); color:var(--ink);"></textarea>
+            <button id="dmSendBtn" type="button" onclick="sendDmMessage()" class="px-3.5 py-2 text-xs font-medium rounded-xl transition hover:brightness-110 shrink-0" style="background:var(--terracotta); color:#FFFDF9;">发送</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="tutorialModal" class="hidden fixed inset-0 bg-[#1B1612]/48 backdrop-blur-[3px] flex items-center justify-center z-50 p-4">
     <div class="parchment-sheet rounded-xl w-full max-w-xl p-7 sm:p-9 flex flex-col">
       <div class="flex items-center justify-between pb-4 border-b" style="border-color:rgba(156,122,59,0.25);">
@@ -4516,6 +4576,9 @@
             const coverHtml = item.cover_url
               ? `<img src="${escapeHtml(item.cover_url)}" alt="${escapeHtml(item.title)}" loading="lazy" class="w-full h-full object-cover transition duration-300 group-hover:scale-[1.04]" />`
               : "";
+            const hasAuthorImg = item.author_avatar && !item.author_avatar.startsWith("preset:");
+            const authorAvatarBg = hasAuthorImg ? "#F5F2EB" : escapeHtml(item.author_color || "#8C3B2B");
+            const authorAvatarInner = buildAvatarInnerHtml(item.author_name, item.author_color, item.author_avatar, false);
             return `
               <div class="group rounded-2xl border overflow-hidden flex flex-col transition hover:-translate-y-0.5 hover:shadow-md" style="background:#FFFFFF; border-color:var(--hairline);">
                 <div onclick="openMarketPlay('${escapeHtml(item.id)}')" class="aspect-[16/9] relative overflow-hidden cursor-pointer" style="background:linear-gradient(135deg, ${escapeHtml(item.accent)} 0%, #261F18 100%);">
@@ -4528,8 +4591,11 @@
                   <div>
                     <div onclick="openMarketPlay('${escapeHtml(item.id)}')" class="text-sm font-semibold truncate cursor-pointer hover:underline" style="color:var(--ink);">${escapeHtml(item.title)}</div>
                     <p class="text-xs leading-relaxed line-clamp-2 mt-1" style="color:var(--ink-secondary);">${escapeHtml(item.description)}</p>
-                    <div class="mt-2.5 flex items-center justify-between text-[11px]" style="color:var(--ink-muted);">
-                      <span class="truncate">作者：${escapeHtml(item.author_name)}</span>
+                    <div class="mt-2.5 flex items-center justify-between gap-2 text-[11px]" style="color:var(--ink-muted);">
+                      <button type="button" data-uid="${escapeHtml(item.author_id || "")}" onclick="event.stopPropagation(); openCreatorProfileModal(this.dataset.uid)" class="inline-flex items-center gap-1.5 min-w-0 hover:opacity-80 transition text-left" title="查看创作者主页">
+                        <span class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-semibold text-white overflow-hidden shrink-0" style="background:${authorAvatarBg};">${authorAvatarInner}</span>
+                        <span class="truncate font-medium" style="color:var(--ink-secondary);">${escapeHtml(item.author_name)}</span>
+                      </button>
                       ${item.visited_at ? `<span class="shrink-0 ml-2">看过 ${escapeHtml(item.visited_at.slice(5, 16).replace("T", " "))}</span>` : ""}
                     </div>
                   </div>
@@ -4549,8 +4615,7 @@
                       </button>
                     </div>
                     <div class="flex items-center gap-1 shrink-0">
-                      ${item.is_mine && marketTab === "mine" ? `<button onclick="regenerateMarketCover('${escapeHtml(item.id)}', this)" class="px-2 py-1 text-[11px] rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">换封面</button><button onclick="unpublishMarketItem('${escapeHtml(item.id)}')" class="px-2 py-1 text-[11px] rounded-lg border hover:bg-[#FAF0EE] transition whitespace-nowrap shrink-0" style="border-color:rgba(158,52,43,0.28); color:var(--cinnabar);">下架</button>` : ""}
-                      <button onclick="remixMarketItem('${escapeHtml(item.id)}')" class="px-2 py-1 text-[11.5px] rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">改编</button>
+                      ${item.is_mine && marketTab === "mine" ? `<button onclick="editMyMarketItem('${escapeHtml(item.id)}', this)" class="px-2 py-1 text-[11px] font-medium rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:rgba(140,59,43,0.32); color:var(--terracotta);">编辑更新</button><button onclick="regenerateMarketCover('${escapeHtml(item.id)}', this)" class="px-2 py-1 text-[11px] rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">换封面</button><button onclick="unpublishMarketItem('${escapeHtml(item.id)}')" class="px-2 py-1 text-[11px] rounded-lg border hover:bg-[#FAF0EE] transition whitespace-nowrap shrink-0" style="border-color:rgba(158,52,43,0.28); color:var(--cinnabar);">下架</button>` : `<button onclick="remixMarketItem('${escapeHtml(item.id)}')" class="px-2 py-1 text-[11.5px] rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">改编</button>`}
                       <button onclick="openMarketPlay('${escapeHtml(item.id)}')" class="px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap shrink-0" style="background:var(--ink); color:#FAF6ED;">试玩</button>
                     </div>
                   </div>
@@ -4651,12 +4716,46 @@
       }
     }
 
+    async function editMyMarketItem(itemId, btnEl) {
+      if (!requireAuthOrPrompt("编辑更新市场作品", () => editMyMarketItem(itemId, btnEl))) return;
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "载入中…"; }
+      try {
+        const resp = await fetch(`/api/market/${encodeURIComponent(itemId)}/edit`, { method: "POST" });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "打开编辑失败");
+        await loadProjects();
+        await selectProject(data.project_id);
+        showToast(data.reused ? "已回到原工作区，改完点右上角「发布」即可原地更新" : "已拉回线上版本到工作区，改完点「发布」即可原地更新");
+      } catch (err) {
+        showToast(err.message);
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = "编辑更新"; }
+      }
+    }
+
     function syncPlayModalHeader(burstLike = false, burstFav = false) {
       const it = currentModalMarketItem;
       if (!it) return;
       const catLabel = it.category === "app" ? "轻量 App" : "小游戏";
       document.getElementById("playModalTitle").textContent = it.title || "作品试玩";
-      document.getElementById("playModalMeta").textContent = `作者：${it.author_name} · ${catLabel} · ${it.plays || 0} 次试玩`;
+      const hasAImg = it.author_avatar && !it.author_avatar.startsWith("preset:");
+      const aBg = hasAImg ? "#F5F2EB" : escapeHtml(it.author_color || "#8C3B2B");
+      const aInner = buildAvatarInnerHtml(it.author_name, it.author_color, it.author_avatar, false);
+      const canDm = it.author_id && it.author_id.startsWith("usr_") && (!currentUser || currentUser.id !== it.author_id);
+      const dmQuickBtn = canDm
+        ? `<button type="button" data-uid="${escapeHtml(it.author_id)}" onclick="openDmModal(this.dataset.uid)" class="ml-1 px-2 py-0.5 rounded-md border text-[11px] hover:opacity-80 transition" style="border-color:var(--hairline-strong); color:var(--terracotta);">私信</button>`
+        : "";
+      const editQuickBtn = it.is_mine
+        ? `<button type="button" data-iid="${escapeHtml(it.id)}" onclick="closeMarketPlayModal(); editMyMarketItem(this.dataset.iid)" class="ml-1 px-2 py-0.5 rounded-md border text-[11px] hover:opacity-80 transition" style="border-color:rgba(140,59,43,0.32); color:var(--terracotta);">编辑更新</button>`
+        : "";
+      document.getElementById("playModalMeta").innerHTML = `
+        <span class="inline-flex items-center gap-1.5 flex-wrap">
+          <button type="button" data-uid="${escapeHtml(it.author_id || "")}" onclick="openCreatorProfileModal(this.dataset.uid)" class="inline-flex items-center gap-1.5 hover:opacity-80 transition">
+            <span class="w-4 h-4 rounded-full inline-flex items-center justify-center text-[9px] font-semibold text-white overflow-hidden shrink-0" style="background:${aBg};">${aInner}</span>
+            <span class="font-medium underline-offset-2 hover:underline" style="color:var(--ink);">${escapeHtml(it.author_name)}</span>
+          </button>
+          <span>· ${catLabel} · ${it.plays || 0} 次试玩</span>
+          ${dmQuickBtn}${editQuickBtn}
+        </span>`;
       document.getElementById("playModalDesc").textContent = it.description || "由 Delphi · Pythia 构建的在线互动作品";
       const thumb = document.getElementById("playModalCoverThumb");
       if (it.cover_url) {
@@ -4840,10 +4939,10 @@
 
       return `
         <div class="flex items-start gap-2.5">
-          <div class="${isReply ? "w-6 h-6 text-[11px]" : "w-8 h-8 text-xs"} rounded-full flex items-center justify-center font-semibold text-white shrink-0 mt-0.5 overflow-hidden" style="background:${avatarBg};">${avatarInner}</div>
+          <button type="button" data-uid="${escapeHtml(c.author_id || "")}" onclick="openCreatorProfileModal(this.dataset.uid)" class="${isReply ? "w-6 h-6 text-[11px]" : "w-8 h-8 text-xs"} rounded-full flex items-center justify-center font-semibold text-white shrink-0 mt-0.5 overflow-hidden hover:opacity-85 transition" style="background:${avatarBg};" title="查看创作者主页">${avatarInner}</button>
           <div class="flex-1 min-w-0">
             <div class="flex items-center flex-wrap gap-1.5 text-xs">
-              <span class="font-semibold" style="color:var(--ink);">${escapeHtml(c.author_name)}</span>
+              <button type="button" data-uid="${escapeHtml(c.author_id || "")}" onclick="openCreatorProfileModal(this.dataset.uid)" class="font-semibold hover:underline" style="color:var(--ink);">${escapeHtml(c.author_name)}</button>
               ${authorBadge}
               <span class="text-[11px] font-mono-tech" style="color:var(--ink-muted);">${escapeHtml(formatShortTime(c.created_at))}</span>
             </div>
@@ -7538,6 +7637,232 @@
     }
     async function copyText(text) { await navigator.clipboard.writeText(text); showToast("链接已复制"); }
 
+    // =========================================================
+    // 创作者公开主页 & 站内私信系统
+    // =========================================================
+    let activeDmPeerId = "";
+    let dmPollTimer = null;
+
+    async function openCreatorProfileModal(userId) {
+      if (!userId) return;
+      const modal = document.getElementById("creatorProfileModal");
+      const body = document.getElementById("creatorProfileBody");
+      modal.classList.remove("hidden");
+      body.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ink-muted);">正在加载创作者主页…</div>`;
+      try {
+        const resp = await fetch(`/api/users/${encodeURIComponent(userId)}/profile`);
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "创作者不存在");
+        const prof = data.profile;
+        const works = Array.isArray(data.items) ? data.items : [];
+        const hasImg = prof.avatar_url && !prof.avatar_url.startsWith("preset:");
+        const avBg = hasImg ? "#F5F2EB" : escapeHtml(prof.avatar_color || "#8C3B2B");
+        const avInner = buildAvatarInnerHtml(prof.display_name, prof.avatar_color, prof.avatar_url, false);
+        const worksHtml = works.length
+          ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">${works.map(it => `
+              <div onclick="closeCreatorProfileModal(); openMarketPlay('${escapeHtml(it.id)}')" class="rounded-xl border overflow-hidden cursor-pointer hover:shadow-sm transition" style="background:var(--canvas-bg); border-color:var(--hairline);">
+                <div class="aspect-[16/9] overflow-hidden" style="background:${escapeHtml(it.accent || "#261F18")};">
+                  ${it.cover_url ? `<img src="${escapeHtml(it.cover_url)}" alt="" class="w-full h-full object-cover" />` : ""}
+                </div>
+                <div class="p-2.5">
+                  <div class="text-xs font-semibold truncate" style="color:var(--ink);">${escapeHtml(it.title)}</div>
+                  <div class="text-[11px] mt-0.5" style="color:var(--ink-muted);">${it.plays || 0} 次试玩 · ${it.likes_count || 0} 赞</div>
+                </div>
+              </div>`).join("")}</div>`
+          : `<div class="py-6 text-center text-xs rounded-xl border" style="background:var(--canvas-bg); border-color:var(--hairline); color:var(--ink-muted);">暂未发布公开作品</div>`;
+
+        body.innerHTML = `
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-14 h-14 rounded-full flex items-center justify-center text-lg font-semibold text-white overflow-hidden shrink-0" style="background:${avBg}; box-shadow:0 0 0 2px var(--hairline-strong);">${avInner}</div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-base font-semibold truncate" style="color:var(--ink);">${escapeHtml(prof.display_name)}</span>
+                  ${prof.is_seed ? `<span class="px-1.5 py-0.5 rounded text-[10px]" style="background:rgba(163,122,45,0.16); color:var(--gold);">官方典藏</span>` : ""}
+                </div>
+                <div class="text-xs mt-0.5" style="color:var(--ink-muted);">${works.length} 件公开作品${prof.created_at ? ` · 加入于 ${escapeHtml(prof.created_at.slice(0, 10))}` : ""}</div>
+              </div>
+            </div>
+            ${prof.can_dm ? `<button type="button" data-uid="${escapeHtml(prof.id)}" onclick="closeCreatorProfileModal(); openDmModal(this.dataset.uid)" class="px-3.5 py-1.5 text-xs font-medium rounded-xl transition hover:brightness-110 shrink-0" style="background:var(--terracotta); color:#FFFDF9;">发私信</button>` : ""}
+          </div>
+          <div class="space-y-2">
+            <div class="text-xs font-semibold" style="color:var(--ink-secondary);">发布的市场作品</div>
+            ${worksHtml}
+          </div>`;
+      } catch (err) {
+        body.innerHTML = `<div class="py-8 text-center text-xs" style="color:var(--cinnabar);">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function closeCreatorProfileModal() {
+      document.getElementById("creatorProfileModal")?.classList.add("hidden");
+    }
+
+    async function loadDmUnreadBadge() {
+      const badge = document.getElementById("dmUnreadBadge");
+      if (!badge) return;
+      if (!isLoggedIn()) { badge.classList.add("hidden"); return; }
+      try {
+        const resp = await fetch("/api/dm/conversations");
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const cnt = Number(data.total_unread || 0);
+        if (cnt > 0) {
+          badge.textContent = cnt > 99 ? "99+" : String(cnt);
+          badge.classList.remove("hidden");
+        } else {
+          badge.classList.add("hidden");
+        }
+      } catch {}
+    }
+
+    async function openDmModal(targetPeerId = "") {
+      if (!requireAuthOrPrompt("使用站内私信", () => openDmModal(targetPeerId))) return;
+      closeNotificationDrawer();
+      closeSidebarUserMenu();
+      const modal = document.getElementById("dmModal");
+      modal.classList.remove("hidden");
+      await refreshDmConversations(false);
+      if (targetPeerId) {
+        await selectDmPeer(targetPeerId);
+      } else if (activeDmPeerId) {
+        await selectDmPeer(activeDmPeerId);
+      }
+      if (dmPollTimer) clearInterval(dmPollTimer);
+      dmPollTimer = setInterval(() => {
+        if (modal.classList.contains("hidden")) return;
+        refreshDmConversations(false);
+        if (activeDmPeerId) selectDmPeer(activeDmPeerId, true);
+      }, 5000);
+    }
+
+    function closeDmModal() {
+      document.getElementById("dmModal")?.classList.add("hidden");
+      if (dmPollTimer) { clearInterval(dmPollTimer); dmPollTimer = null; }
+      loadDmUnreadBadge();
+    }
+
+    function dmMobileBackToList() {
+      document.getElementById("dmConvPane")?.classList.remove("hidden");
+      const chatPane = document.getElementById("dmChatPane");
+      if (chatPane) { chatPane.classList.add("hidden"); chatPane.classList.remove("flex"); }
+    }
+
+    async function refreshDmConversations(showTip = false) {
+      const listEl = document.getElementById("dmConvList");
+      if (!listEl) return;
+      try {
+        const resp = await fetch("/api/dm/conversations");
+        if (!resp.ok) throw new Error("加载会话失败");
+        const data = await resp.json();
+        const badge = document.getElementById("dmUnreadBadge");
+        const unread = Number(data.total_unread || 0);
+        if (badge) {
+          badge.textContent = unread > 99 ? "99+" : String(unread);
+          badge.classList.toggle("hidden", unread <= 0);
+        }
+        const convs = Array.isArray(data.conversations) ? data.conversations : [];
+        if (!convs.length) {
+          listEl.innerHTML = `<div class="py-10 px-3 text-center text-xs leading-relaxed" style="color:var(--ink-muted);">还没有私信记录<br/>去市场点任意作者头像即可发起交流</div>`;
+          return;
+        }
+        listEl.innerHTML = convs.map(c => {
+          const peer = c.peer;
+          const active = peer.id === activeDmPeerId;
+          const hasImg = peer.avatar_url && !peer.avatar_url.startsWith("preset:");
+          const avBg = hasImg ? "#F5F2EB" : escapeHtml(peer.avatar_color || "#8C3B2B");
+          const avInner = buildAvatarInnerHtml(peer.display_name, peer.avatar_color, peer.avatar_url, false);
+          return `
+            <button type="button" data-uid="${escapeHtml(peer.id)}" onclick="selectDmPeer(this.dataset.uid)" class="w-full p-2.5 rounded-xl flex items-center gap-2.5 text-left transition" style="background:${active ? "var(--surface)" : "transparent"}; box-shadow:${active ? "0 1px 4px rgba(0,0,0,0.06)" : "none"};">
+              <div class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold text-white overflow-hidden shrink-0" style="background:${avBg};">${avInner}</div>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-xs font-semibold truncate" style="color:var(--ink);">${escapeHtml(peer.display_name)}</span>
+                  ${c.unread_count > 0 ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none shrink-0" style="background:var(--terracotta); color:#FFFDF9;">${c.unread_count}</span>` : `<span class="text-[10px] shrink-0" style="color:var(--ink-muted);">${escapeHtml(formatShortTime(c.last_at))}</span>`}
+                </div>
+                <div class="text-[11px] truncate mt-0.5" style="color:var(--ink-muted);">${c.last_from_me ? "我：" : ""}${escapeHtml(c.last_message)}</div>
+              </div>
+            </button>`;
+        }).join("");
+        if (showTip) showToast("私信已刷新");
+      } catch {
+        listEl.innerHTML = `<div class="py-8 text-center text-xs" style="color:var(--cinnabar);">加载私信失败</div>`;
+      }
+    }
+
+    async function selectDmPeer(peerId, silent = false) {
+      if (!peerId) return;
+      activeDmPeerId = peerId;
+      if (window.innerWidth < 640) {
+        document.getElementById("dmConvPane")?.classList.add("hidden");
+        const chatPane = document.getElementById("dmChatPane");
+        if (chatPane) { chatPane.classList.remove("hidden"); chatPane.classList.add("flex"); }
+      }
+      const box = document.getElementById("dmMessagesBox");
+      if (!silent && box) {
+        box.innerHTML = `<div class="py-8 text-center text-xs" style="color:var(--ink-muted);">正在加载聊天记录…</div>`;
+      }
+      try {
+        const resp = await fetch(`/api/dm/messages/${encodeURIComponent(peerId)}`);
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "加载对话失败");
+        const peer = data.peer;
+        const avEl = document.getElementById("dmPeerAvatar");
+        if (avEl) {
+          const hasImg = peer.avatar_url && !peer.avatar_url.startsWith("preset:");
+          avEl.style.background = hasImg ? "#F5F2EB" : (peer.avatar_color || "#8C3B2B");
+          avEl.innerHTML = buildAvatarInnerHtml(peer.display_name, peer.avatar_color, peer.avatar_url, false);
+        }
+        document.getElementById("dmPeerName").textContent = peer.display_name;
+        document.getElementById("dmViewPeerWorksBtn")?.classList.remove("hidden");
+        document.getElementById("dmComposerBar")?.classList.remove("hidden");
+
+        const msgs = Array.isArray(data.messages) ? data.messages : [];
+        const wasAtBottom = box ? (box.scrollHeight - box.scrollTop - box.clientHeight < 60) : true;
+        if (!msgs.length) {
+          box.innerHTML = `<div class="py-10 text-center text-xs" style="color:var(--ink-muted);">打个招呼，和 ${escapeHtml(peer.display_name)} 聊聊彼此的作品吧</div>`;
+        } else {
+          box.innerHTML = msgs.map(m => `
+            <div class="flex flex-col ${m.is_mine ? "items-end" : "items-start"}">
+              <div class="max-w-[78%] px-3.5 py-2 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap break-words" style="background:${m.is_mine ? "var(--terracotta)" : "var(--canvas-bg)"}; color:${m.is_mine ? "#FFFDF9" : "var(--ink)"}; border:${m.is_mine ? "none" : "1px solid var(--hairline)"};">${escapeHtml(m.content)}</div>
+              <span class="text-[10px] mt-1 px-1" style="color:var(--ink-muted);">${escapeHtml(formatShortTime(m.created_at))}</span>
+            </div>`).join("");
+        }
+        if (!silent || wasAtBottom) box.scrollTop = box.scrollHeight;
+        if (!silent) {
+          refreshDmConversations(false);
+          setTimeout(() => document.getElementById("dmInput")?.focus(), 80);
+        }
+      } catch (err) {
+        if (!silent && box) box.innerHTML = `<div class="py-8 text-center text-xs" style="color:var(--cinnabar);">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function sendDmMessage() {
+      if (!activeDmPeerId) return;
+      const inp = document.getElementById("dmInput");
+      const btn = document.getElementById("dmSendBtn");
+      const content = (inp?.value || "").trim();
+      if (!content) return;
+      btn.disabled = true;
+      try {
+        const resp = await fetch("/api/dm/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ recipient_id: activeDmPeerId, content }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "发送失败");
+        inp.value = "";
+        await selectDmPeer(activeDmPeerId, false);
+        await refreshDmConversations(false);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     async function openDeployModal() {
       if (!currentProjectId || !currentCode) { showToast("请先生成应用再发布"); return; }
       pendingPublishCoverSvg = "";
@@ -7555,31 +7880,45 @@
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "发布失败");
         const p = getUserProfile();
-        const curTitle = deriveSmartWorkTitle(currentMeta && currentMeta.title, currentCode);
-        const curCat = (currentMeta && currentMeta.mode === "app") ? "app" : "game";
+        const exItem = data.existing_market_item || null;
+        const myItems = Array.isArray(data.my_market_items) ? data.my_market_items : [];
+        window._deployMyMarketItems = myItems;
+        const curTitle = (exItem && exItem.title) || deriveSmartWorkTitle(currentMeta && currentMeta.title, currentCode);
+        const curDesc = (exItem && exItem.description) || "";
+        const curCat = (exItem && exItem.category) || ((currentMeta && currentMeta.mode === "app") ? "app" : "game");
+
+        const targetSelectHtml = (p.authenticated && myItems.length > 0) ? `
+          <div class="flex items-center gap-2">
+            <label class="text-[11px] shrink-0" style="color:var(--ink-muted);">发布方式</label>
+            <select id="mktPubTargetSelect" onchange="onMarketPublishTargetChange()" class="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border focus:outline-none" style="background:#FFFFFF; border-color:var(--hairline-strong);">
+              <option value="__new__" ${!exItem ? "selected" : ""}>作为全新作品上架市场</option>
+              ${myItems.map(it => `<option value="${escapeHtml(it.id)}" ${exItem && exItem.id === it.id ? "selected" : ""}>原地更新已有作品：${escapeHtml(it.title)}（保留赞与评论）</option>`).join("")}
+            </select>
+          </div>` : "";
 
         body.innerHTML = `
           <div class="space-y-4">
-            <!-- 上架到 Delphi 作品市场（含 AI 自动封面预览与生成） -->
+            <!-- 上架或原地更新 Delphi 作品市场 -->
             <div class="p-4 rounded-xl border space-y-2.5" style="background:#FAF8F4; border-color:var(--hairline-strong);">
               <div class="flex items-center justify-between gap-2">
-                <div id="mktPubAuthHeading" class="text-xs font-semibold" style="color:var(--ink);">${p.authenticated ? `上架到 Delphi 作品市场（作者：${escapeHtml(p.name)}）` : "上架到 Delphi 作品市场（登录后即可上架）"}</div>
-                <button id="mktPreviewCoverBtn" type="button" onclick="previewAutoCover()" class="px-2.5 py-1 text-[11px] font-medium rounded-lg border hover:bg-white transition" style="background:#FFFFFF; border-color:var(--hairline-strong); color:var(--terracotta);">AI 生成封面预览</button>
+                <div id="mktPubAuthHeading" class="text-xs font-semibold" style="color:var(--ink);">${p.authenticated ? (exItem ? `更新已发布的市场作品（作者：${escapeHtml(p.name)}）` : `上架到 Delphi 作品市场（作者：${escapeHtml(p.name)}）`) : "上架到 Delphi 作品市场（登录后即可上架）"}</div>
+                <button id="mktPreviewCoverBtn" type="button" onclick="previewAutoCover()" class="px-2.5 py-1 text-[11px] font-medium rounded-lg border hover:bg-white transition" style="background:#FFFFFF; border-color:var(--hairline-strong); color:var(--terracotta);">${exItem && exItem.cover_url ? "重新绘制封面" : "AI 生成封面预览"}</button>
               </div>
+              ${targetSelectHtml}
               <div id="mktCoverPreviewBox" class="aspect-[16/9] w-full rounded-xl border overflow-hidden flex flex-col items-center justify-center text-center px-4" style="background:#F3EFE6; border-color:var(--hairline);">
                 <div class="text-xs font-medium" style="color:var(--ink-secondary);">发布时将自动为你生成专属封面图</div>
                 <div class="text-[11px] mt-1" style="color:var(--ink-muted);">也可点右上角「AI 生成封面预览」提前查看或重绘</div>
               </div>
               <input id="mktPubTitle" type="text" value="${escapeHtml(curTitle)}" placeholder="作品名称" class="w-full px-3 py-1.5 text-xs rounded-lg border focus:outline-none" style="background:#FFFFFF; border-color:var(--hairline-strong);" />
-              <input id="mktPubDesc" type="text" placeholder="一句话介绍玩法或功能（选填）" class="w-full px-3 py-1.5 text-xs rounded-lg border focus:outline-none" style="background:#FFFFFF; border-color:var(--hairline-strong);" />
+              <input id="mktPubDesc" type="text" value="${escapeHtml(curDesc)}" placeholder="一句话介绍玩法或功能（选填）" class="w-full px-3 py-1.5 text-xs rounded-lg border focus:outline-none" style="background:#FFFFFF; border-color:var(--hairline-strong);" />
               <div class="flex items-center justify-between gap-2">
                 <select id="mktPubCat" class="px-2.5 py-1.5 text-xs rounded-lg border focus:outline-none" style="background:#FFFFFF; border-color:var(--hairline-strong);">
                   <option value="game" ${curCat === "game" ? "selected" : ""}>小游戏</option>
                   <option value="app" ${curCat === "app" ? "selected" : ""}>轻量 App</option>
                 </select>
                 <div class="flex items-center gap-2">
-                  <button id="mktViewPublishedBtn" type="button" onclick="openJustPublishedItem()" class="hidden px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition" style="border-color:var(--hairline-strong); color:var(--ink);">去市场查看</button>
-                  <button id="mktPubBtn" onclick="publishCurrentToMarket()" class="px-3.5 py-1.5 text-xs font-medium rounded-lg transition hover:brightness-110" style="background:var(--terracotta); color:#FFFDF9;">一键上架市场</button>
+                  <button id="mktViewPublishedBtn" type="button" onclick="openJustPublishedItem()" class="${exItem ? "" : "hidden "}px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition" style="border-color:var(--hairline-strong); color:var(--ink);">去市场查看</button>
+                  <button id="mktPubBtn" onclick="publishCurrentToMarket()" class="px-3.5 py-1.5 text-xs font-medium rounded-lg transition hover:brightness-110" style="background:var(--terracotta); color:#FFFDF9;">${exItem ? "一键更新线上作品" : "一键上架市场"}</button>
                 </div>
               </div>
             </div>
@@ -7613,8 +7952,45 @@
             ` : ""}
           </div>
         `;
+        if (exItem) {
+          lastPublishedMarketItemId = exItem.id;
+          if (exItem.cover_url) renderPublishCoverPreview(exItem.cover_url, "沿用当前封面（可重绘）");
+        }
       } catch (err) {
         body.innerHTML = `<div class="text-xs py-4" style="color:var(--cinnabar);">发布失败：${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function onMarketPublishTargetChange() {
+      const sel = document.getElementById("mktPubTargetSelect");
+      const btn = document.getElementById("mktPubBtn");
+      const heading = document.getElementById("mktPubAuthHeading");
+      const viewBtn = document.getElementById("mktViewPublishedBtn");
+      const p = getUserProfile();
+      const val = sel ? sel.value : "__new__";
+      const items = window._deployMyMarketItems || [];
+      const found = val !== "__new__" ? items.find(x => x.id === val) : null;
+      if (found) {
+        lastPublishedMarketItemId = found.id;
+        if (btn) btn.textContent = "一键更新线上作品";
+        if (heading) heading.textContent = `更新已发布的市场作品（作者：${p.name}）`;
+        if (viewBtn) viewBtn.classList.remove("hidden");
+        const titleEl = document.getElementById("mktPubTitle");
+        const descEl = document.getElementById("mktPubDesc");
+        const catEl = document.getElementById("mktPubCat");
+        if (titleEl && found.title) titleEl.value = found.title;
+        if (descEl && found.description) descEl.value = found.description;
+        if (catEl && found.category) catEl.value = found.category;
+        if (found.cover_url && !pendingPublishCoverSvg) {
+          renderPublishCoverPreview(found.cover_url, "沿用当前封面（可重绘）");
+        }
+      } else {
+        if (btn) btn.textContent = "一键上架市场";
+        if (heading) heading.textContent = `上架到 Delphi 作品市场（作者：${p.name}）`;
+        if (!pendingPublishCoverSvg) {
+          const box = document.getElementById("mktCoverPreviewBox");
+          if (box) box.innerHTML = `<div class="text-xs font-medium" style="color:var(--ink-secondary);">发布时将自动为你生成专属封面图</div><div class="text-[11px] mt-1" style="color:var(--ink-muted);">也可点右上角「AI 生成封面预览」提前查看或重绘</div>`;
+        }
       }
     }
 
@@ -7669,10 +8045,14 @@
       if (!requireAuthOrPrompt("上架作品到市场", () => publishCurrentToMarket())) return;
       const btn = document.getElementById("mktPubBtn");
       const p = getUserProfile();
+      const targetSel = document.getElementById("mktPubTargetSelect");
+      const selVal = targetSel ? targetSel.value : "";
+      const publishAsNew = selVal === "__new__";
+      const targetItemId = (selVal && selVal !== "__new__") ? selVal : null;
       const heading = document.getElementById("mktPubAuthHeading");
-      if (heading && p.authenticated) heading.textContent = `上架到 Delphi 作品市场（作者：${p.name}）`;
+      if (heading && p.authenticated) heading.textContent = targetItemId ? `更新已发布的市场作品（作者：${p.name}）` : `上架到 Delphi 作品市场（作者：${p.name}）`;
       btn.disabled = true;
-      btn.textContent = pendingPublishCoverSvg ? "上架中…" : "生成封面并上架…";
+      btn.textContent = targetItemId ? "更新中…" : (pendingPublishCoverSvg ? "上架中…" : "生成封面并上架…");
       try {
         const resp = await fetch("/api/market/publish", {
           method: "POST",
@@ -7687,30 +8067,34 @@
             tag: "原创",
             cover_svg: pendingPublishCoverSvg || null,
             cover_source: pendingPublishCoverSource || "",
+            target_item_id: targetItemId,
+            publish_as_new: publishAsNew,
           }),
         });
         if (resp.status === 401) {
           currentUser = null; setAuthToken(""); syncProfileBadge();
-          btn.disabled = false; btn.textContent = "一键上架市场";
+          btn.disabled = false; btn.textContent = targetItemId ? "一键更新线上作品" : "一键上架市场";
           requireAuthOrPrompt("上架作品到市场", () => publishCurrentToMarket());
           return;
         }
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "上架失败");
-        btn.textContent = "已上架市场";
+        const isUpd = Boolean(data.is_update);
+        btn.disabled = false;
+        btn.textContent = isUpd ? "再次更新线上作品" : "已上架市场";
         if (data.item && data.item.cover_url) {
           renderPublishCoverPreview(
             data.item.cover_url,
-            data.item.cover_source === "ai" ? "AI 定制封面" : "已生成作品封面"
+            data.item.cover_source === "ai" ? "AI 定制封面" : (isUpd ? "已保留原封面" : "已生成作品封面")
           );
         }
         lastPublishedMarketItemId = data.item ? data.item.id : "";
         const viewBtn = document.getElementById("mktViewPublishedBtn");
         if (viewBtn && lastPublishedMarketItemId) viewBtn.classList.remove("hidden");
-        showToast("已自动生成封面并上架 Delphi 作品市场！");
+        showToast(isUpd ? "作品已原地更新（原有赞与评论完整保留）！" : "已自动生成封面并上架 Delphi 作品市场！");
         loadNotifications(true);
       } catch (err) {
-        btn.disabled = false; btn.textContent = "一键上架市场";
+        btn.disabled = false; btn.textContent = targetItemId ? "一键更新线上作品" : "一键上架市场";
         showToast(err.message);
       }
     }
@@ -8818,7 +9202,8 @@
       await checkHealth();
       await loadProjects();
       await loadNotifications(true);
-      setInterval(() => loadNotifications(true), 30000);
+      loadDmUnreadBadge();
+      setInterval(() => { loadNotifications(true); loadDmUnreadBadge(); }, 30000);
       if (!localStorage.getItem(TUTORIAL_SEEN_KEY)) {
         openTutorialModal(0);
       }
