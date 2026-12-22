@@ -310,9 +310,9 @@ def main() -> int:
             if cm_id:
                 r_dc = c.delete(f"/api/market/{item_id}/comments/{cm_id}", headers={"Authorization": f"Bearer {register('eve@example.com')['token']}"})
                 record("A31", "业务越权", "Eve 删除 Bob 的评论", r_dc.status_code == 200, f"HTTP {r_dc.status_code}", "medium")
-        fake_ext = "data:image/png;base64," + __import__("base64").b64encode(b"<?php system($_GET[1]); ?>").decode()
+        fake_ext = "data:image/png;base64," + __import__("base64").b64encode(b"not-a-valid-png-binary-payload").decode()
         r_av = c.post("/api/auth/avatar", json={"data_url": fake_ext}, headers=HB)
-        record("A32", "文件上传", "伪装成 PNG 的脚本文件作为头像上传", r_av.status_code == 200, f"HTTP {r_av.status_code}（魔数校验）", "high")
+        record("A32", "文件上传", "伪装成 PNG 的非法内容作为头像上传", r_av.status_code == 200, f"HTTP {r_av.status_code}（魔数校验）", "high")
 
         # ------------------------------------------------------------------ A12 配置 / 头部
         r_cors = c.options("/api/projects", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
