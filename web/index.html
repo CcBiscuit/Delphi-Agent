@@ -5216,12 +5216,25 @@
 
       // 模型配置 tab
       const cfg = loadLLMConfig();
+      let freeQuotaBanner = "";
+      if (cfg.apiKey) {
+        freeQuotaBanner = `<div class="rounded-xl border px-3.5 py-2.5 text-xs flex items-center justify-between gap-2" style="background:#EFF5F0; border-color:rgba(66,99,72,0.22); color:#2D4A30;"><span>已启用你的自有 API 密钥，创作次数不受免费体验配额限制</span></div>`;
+      } else if (serverFreeQuota && serverFreeQuota.enabled) {
+        const uRem = serverFreeQuota.user_remaining;
+        const uLim = serverFreeQuota.user_limit;
+        const gRem = serverFreeQuota.global_remaining;
+        const tip = uLim > 0
+          ? `免费体验模式：你今日剩余 ${uRem} / ${uLim} 次${gRem !== null ? `（全站今日剩余 ${gRem} 次）` : ""}；填入自有 API Key 即可无限创作`
+          : `免费体验模式：全站今日剩余 ${gRem} 次；填入自有 API Key 即可无限创作`;
+        freeQuotaBanner = `<div class="rounded-xl border px-3.5 py-2.5 text-xs" style="background:#FAF5EA; border-color:rgba(163,122,45,0.28); color:#7C5820;">${escapeHtml(tip)}</div>`;
+      }
       box.innerHTML = `
         <div class="space-y-6">
           <div>
             <h3 class="text-xl font-semibold" style="color:var(--ink);">模型配置</h3>
             <p class="text-xs mt-1" style="color:var(--ink-muted);">配置你使用的 AI 模型服务；留空时将自动使用默认配置</p>
           </div>
+          ${freeQuotaBanner}
           <div id="settingsModelCard" class="rounded-2xl border p-6 space-y-5" style="background:#FFFFFF; border-color:var(--hairline);">
             <div>
               <div class="text-xs font-medium mb-2" style="color:var(--ink-muted);">常用服务商快捷填充</div>
@@ -6075,12 +6088,15 @@
     // =========================================================
     // 项目管理与健康检查
     // =========================================================
+    let serverFreeQuota = null;
+
     async function checkHealth() {
       const dot = document.getElementById("healthDot");
       const badge = document.getElementById("healthBadge");
       try {
         const resp = await fetch("/api/health");
         const data = await resp.json();
+        serverFreeQuota = data.free_quota || null;
         const cfg = loadLLMConfig();
         if (data.llm_configured || cfg.apiKey) {
           badge.textContent = "Pythia 已就绪";
@@ -6647,7 +6663,17 @@
           headers: buildLLMHeaders(),
           body: JSON.stringify(payload),
         });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+        if (!resp.ok) {
+          let errMsg = `HTTP ${resp.status}`;
+          try {
+            const rawErr = await resp.text();
+            const parsed = JSON.parse(rawErr);
+            errMsg = parsed.detail || rawErr || errMsg;
+          } catch {}
+          const err = new Error(errMsg);
+          err.status = resp.status;
+          throw err;
+        }
 
         const reader = resp.body.getReader();
         const decoder = new TextDecoder("utf-8");
@@ -6745,12 +6771,23 @@
         }
       } catch (err) {
         activityEl.classList.add("hidden");
-        replyEl.innerHTML = `<span style="color:var(--cinnabar);">请求异常：${escapeHtml(err.message)}</span>`;
+        const isQuotaErr = err && err.status === 429 && /API Key|模型配置|免费体验/.test(String(err.message || ""));
+        if (isQuotaErr) {
+          replyEl.innerHTML = `
+            <div class="rounded-xl border px-3.5 py-3 text-xs space-y-2.5" style="background:#FAF5EA; border-color:rgba(163,122,45,0.32); color:#6E4D19;">
+              <div>${escapeHtml(err.message)}</div>
+              <button type="button" onclick="openSettingsView('model')" class="px-3 py-1.5 text-xs font-medium rounded-lg transition hover:brightness-110" style="background:var(--terracotta); color:#FFFDF9;">去填写我的 API Key</button>
+            </div>
+          `;
+        } else {
+          replyEl.innerHTML = `<span style="color:var(--cinnabar);">请求异常：${escapeHtml(err.message)}</span>`;
+        }
         statusEl.textContent = "";
       } finally {
         isStreaming = false;
         sendBtn.disabled = false;
         onIcarusStreamEnd(codeUpdated);
+        checkHealth();
         if (codeUpdated) {
           const resp = await fetch(`/api/projects/${currentProjectId}`);
           if (resp.ok) {

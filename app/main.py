@@ -19,6 +19,8 @@ from app.auth import AuthError, AuthManager
 from app.config import (
     DEFAULT_LLM_API_KEY,
     DEFAULT_LLM_MODEL,
+    FREE_DAILY_GLOBAL_LIMIT,
+    FREE_DAILY_USER_LIMIT,
     GITHUB_BRANCH,
     GITHUB_OWNER,
     GITHUB_REPO,
@@ -35,7 +37,7 @@ from app.cover import generate_auto_cover_svg, sanitize_svg
 from app.deploy import publish_github_pages, publish_local
 from app.icarus import IcarusLeaderboardManager
 from app.market import MarketManager
-from app.usage import UsageTracker
+from app.usage import DailyFreeQuotaManager, UsageTracker
 from app.workspace import WorkspaceError, WorkspaceManager
 
 app = FastAPI(title="Delphi · AI Coding Agent", version="0.5.0")
@@ -143,10 +145,65 @@ app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 
 workspace_mgr = WorkspaceManager()
 usage_tracker = UsageTracker()
+free_quota_mgr = DailyFreeQuotaManager()
 market_mgr = MarketManager()
 auth_mgr = AuthManager()
 icarus_mgr = IcarusLeaderboardManager()
 coding_agent = CodingAgent(workspace_mgr, usage_tracker=usage_tracker)
+
+# 可在运行期或测试中读取/调整的每日免费体验限额
+free_daily_user_limit = FREE_DAILY_USER_LIMIT
+free_daily_global_limit = FREE_DAILY_GLOBAL_LIMIT
+
+
+def _free_quota_keys(request: Request, authorization: str | None) -> list[str]:
+    keys = [f"ip:{_client_ip(request)}"]
+    user, _ = _resolve_actor(authorization, None)
+    if user and user.get("id"):
+        keys.append(f"usr:{user['id']}")
+    return keys
+
+
+def _consume_free_quota_if_needed(
+    request: Request,
+    authorization: str | None,
+    x_llm_api_key: str | None,
+    llm_config: dict[str, str],
+) -> None:
+    """使用服务端默认 API Key 时执行每日免费体验配额校验；用户自带 API Key 完全不受限制。"""
+    if (x_llm_api_key or "").strip():
+        return
+    if not llm_config.get("api_key"):
+        return
+    if free_daily_user_limit <= 0 and free_daily_global_limit <= 0:
+        return
+    ok, msg, _ = free_quota_mgr.check_and_consume(
+        _free_quota_keys(request, authorization),
+        user_limit=free_daily_user_limit,
+        global_limit=free_daily_global_limit,
+    )
+    if not ok:
+        raise HTTPException(status_code=429, detail=msg)
+
+
+def _apply_cover_quota_guard(
+    request: Request,
+    authorization: str | None,
+    x_llm_api_key: str | None,
+    llm_config: dict[str, str],
+) -> dict[str, str]:
+    """封面生成若使用默认 Key 且免费额度已满，则优雅降级为免费主题矢量封面，避免阻断发布。"""
+    if (x_llm_api_key or "").strip() or not llm_config.get("api_key"):
+        return llm_config
+    if free_daily_user_limit <= 0 and free_daily_global_limit <= 0:
+        return llm_config
+    if not free_quota_mgr.can_use(
+        _free_quota_keys(request, authorization),
+        user_limit=free_daily_user_limit,
+        global_limit=free_daily_global_limit,
+    ):
+        return {**llm_config, "api_key": ""}
+    return llm_config
 
 
 # ---------------------------------------------------------------------------
@@ -458,12 +515,21 @@ def serve_home() -> FileResponse:
 
 
 @app.get("/api/health")
-def health_check() -> dict[str, Any]:
+def health_check(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    quota_status = free_quota_mgr.get_status(
+        _free_quota_keys(request, authorization),
+        user_limit=free_daily_user_limit,
+        global_limit=free_daily_global_limit,
+    )
     return {
         "status": "ok",
         "llm_configured": bool(DEFAULT_LLM_API_KEY),
         "github_deploy_configured": is_github_deploy_configured(),
         "default_model": DEFAULT_LLM_MODEL,
+        "free_quota": quota_status,
     }
 
 
@@ -747,6 +813,7 @@ async def generate_project_cover(
     code = workspace_mgr.read_code(project_id, with_line_numbers=False)
 
     llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+    llm_config = _apply_cover_quota_guard(request, authorization, x_llm_api_key, llm_config)
     svg, source = await generate_auto_cover_svg(
         title=(body.title or meta.get("title") or "未命名作品").strip(),
         description=body.description,
@@ -764,6 +831,7 @@ async def generate_project_cover(
 @app.post("/api/market/publish")
 async def publish_to_market(
     body: MarketPublishRequest,
+    request: Request,
     authorization: str | None = Header(default=None),
     x_llm_api_key: str | None = Header(default=None),
     x_llm_base_url: str | None = Header(default=None),
@@ -780,6 +848,7 @@ async def publish_to_market(
         cover_source = body.cover_source or ("ai" if clean_cover else "")
         if not clean_cover:
             llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+            llm_config = _apply_cover_quota_guard(request, authorization, x_llm_api_key, llm_config)
             clean_cover, cover_source = await generate_auto_cover_svg(
                 title=(body.title or meta.get("title") or "未命名作品").strip(),
                 description=body.description,
@@ -832,6 +901,7 @@ def get_market_item(
 @app.post("/api/market/{item_id}/regenerate-cover")
 async def regenerate_market_cover(
     item_id: str,
+    request: Request,
     body: MarketUserActionRequest | None = None,
     authorization: str | None = Header(default=None),
     x_llm_api_key: str | None = Header(default=None),
@@ -845,6 +915,7 @@ async def regenerate_market_cover(
             raise HTTPException(status_code=403, detail="仅作品发布者可以更换封面")
         html = market_mgr.get_item_html(item_id)
         llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+        llm_config = _apply_cover_quota_guard(request, authorization, x_llm_api_key, llm_config)
         svg, source = await generate_auto_cover_svg(
             title=item["title"],
             description=item["description"],
@@ -1204,6 +1275,7 @@ async def chat_stream(
     _ensure_project_access(project_id, authorization, x_guest_id)
 
     llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+    _consume_free_quota_if_needed(request, authorization, x_llm_api_key, llm_config)
 
     async def event_gen() -> AsyncGenerator[str, None]:
         async for evt in coding_agent.run_stream(
@@ -1238,6 +1310,7 @@ async def fix_runtime_stream(
     _ensure_project_access(project_id, authorization, x_guest_id)
 
     llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+    _consume_free_quota_if_needed(request, authorization, x_llm_api_key, llm_config)
 
     async def event_gen() -> AsyncGenerator[str, None]:
         async for evt in coding_agent.run_stream(
@@ -1274,6 +1347,7 @@ async def polish_prompt(
     llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
     if not llm_config.get("base_url"):
         raise HTTPException(status_code=400, detail="非法的模型接口地址")
+    _consume_free_quota_if_needed(request, authorization, x_llm_api_key, llm_config)
     try:
         polished = await coding_agent.polish_prompt(body.prompt, body.mode, llm_config)
     except ValueError as exc:

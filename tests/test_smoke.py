@@ -26,13 +26,14 @@ from fastapi.testclient import TestClient
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
+from app import config as app_config
 from app import main as app_main
 from app.agent import CodingAgent
 from app.auth import AuthManager
 from app.cover import sanitize_svg
 from app.icarus import IcarusLeaderboardManager
 from app.market import MarketManager
-from app.usage import UsageTracker
+from app.usage import DailyFreeQuotaManager, UsageTracker
 from app.workspace import WorkspaceManager
 
 SAMPLE_HTML_V1 = """<!DOCTYPE html>
@@ -118,12 +119,17 @@ def run_all_tests() -> None:
     orig_agent = app_main.coding_agent
     orig_market = app_main.market_mgr
     orig_usage = app_main.usage_tracker
+    orig_quota = app_main.free_quota_mgr
+    orig_user_lim = app_main.free_daily_user_limit
+    orig_global_lim = app_main.free_daily_global_limit
+    orig_default_key = app_config.DEFAULT_LLM_API_KEY
     orig_auth = app_main.auth_mgr
     orig_icarus = app_main.icarus_mgr
 
     try:
         ws = WorkspaceManager(root_dir=tmp_dir)
         usage = UsageTracker(root_dir=tmp_dir)
+        quota = DailyFreeQuotaManager(root_dir=tmp_dir)
         mkt = MarketManager(root_dir=tmp_dir)
         icarus = IcarusLeaderboardManager(root_dir=tmp_dir)
         auth = AuthManager(
@@ -133,6 +139,9 @@ def run_all_tests() -> None:
         )
         app_main.workspace_mgr = ws
         app_main.usage_tracker = usage
+        app_main.free_quota_mgr = quota
+        app_main.free_daily_user_limit = 0
+        app_main.free_daily_global_limit = 0
         app_main.market_mgr = mkt
         app_main.auth_mgr = auth
         app_main.icarus_mgr = icarus
@@ -538,12 +547,39 @@ def run_all_tests() -> None:
         assert lb_data["is_new_record"] is True and lb_data["my_best"] == 32 and lb_data["my_rank"] == 1
         print("[PASS] 14. 伊卡洛斯等待小游戏排行榜与反作弊校验通过")
 
-        print("\n全部 14 项冒烟验收测试通过！")
+        # 15. 公网免费体验每日限额 + 自带 API Key（BYOK）无限放行
+        app_config.DEFAULT_LLM_API_KEY = "sk-server-default-demo"
+        app_main.free_daily_user_limit = 2
+        app_main.free_daily_global_limit = 5
+        app_main.free_quota_mgr.reset()
+        app_main.coding_agent = CodingAgent(
+            ws,
+            client_factory=lambda _cfg: MockClient([_msg_response("润色后的需求说明")] * 5),
+            usage_tracker=usage,
+        )
+        r_q1 = client.post(f"/api/projects/{pid_fb}/polish", json={"prompt": "做一个拼图", "mode": "game"}, headers=alice_headers)
+        r_q2 = client.post(f"/api/projects/{pid_fb}/polish", json={"prompt": "做一个拼图", "mode": "game"}, headers=alice_headers)
+        r_q3 = client.post(f"/api/projects/{pid_fb}/polish", json={"prompt": "做一个拼图", "mode": "game"}, headers=alice_headers)
+        assert r_q1.status_code == 200 and r_q2.status_code == 200
+        assert r_q3.status_code == 429 and "免费体验额度已用完" in r_q3.json()["detail"]
+        # 填入自有 API Key 后立即跳过免费限额
+        byok_headers = {**alice_headers, "X-LLM-API-Key": "sk-user-own-key"}
+        r_byok = client.post(f"/api/projects/{pid_fb}/polish", json={"prompt": "做一个拼图", "mode": "game"}, headers=byok_headers)
+        assert r_byok.status_code == 200
+        h_q = client.get("/api/health", headers=alice_headers).json()["free_quota"]
+        assert h_q["enabled"] is True and h_q["user_used"] == 2 and h_q["user_remaining"] == 0
+        print("[PASS] 15. 公网免费体验每日配额与自带 API Key（BYOK）放行通过")
+
+        print("\n全部 15 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent
         app_main.market_mgr = orig_market
         app_main.usage_tracker = orig_usage
+        app_main.free_quota_mgr = orig_quota
+        app_main.free_daily_user_limit = orig_user_lim
+        app_main.free_daily_global_limit = orig_global_lim
+        app_config.DEFAULT_LLM_API_KEY = orig_default_key
         app_main.auth_mgr = orig_auth
         app_main.icarus_mgr = orig_icarus
         shutil.rmtree(tmp_dir, ignore_errors=True)

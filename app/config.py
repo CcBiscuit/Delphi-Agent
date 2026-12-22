@@ -13,6 +13,21 @@ load_dotenv(BASE_DIR / ".env")
 DELPHI_ENV = (os.getenv("DELPHI_ENV", "development").strip().lower() or "development")
 PREVIEW_SIGNING_SECRET = os.getenv("PREVIEW_SIGNING_SECRET", "").strip() or secrets.token_hex(32)
 
+
+def _int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return default
+
+
+# 公网免费体验每日配额（0 表示不限；production 默认每人每日 5 次 / 全站每日 50 次；填写自有 API Key 完全不受限）
+FREE_DAILY_USER_LIMIT = _int_env("FREE_DAILY_USER_LIMIT", 5 if DELPHI_ENV == "production" else 0)
+FREE_DAILY_GLOBAL_LIMIT = _int_env("FREE_DAILY_GLOBAL_LIMIT", 50 if DELPHI_ENV == "production" else 0)
+
 # 可通过 DELPHI_WORKSPACES_DIR 指定独立数据目录（Docker 数据卷 / 隔离测试实例）
 WORKSPACES_DIR = Path(os.getenv("DELPHI_WORKSPACES_DIR", "").strip() or (BASE_DIR / "workspaces"))
 WEB_DIR = BASE_DIR / "web"
