@@ -721,15 +721,12 @@
     #authSunriseWave.blooming {
       animation: authSunriseBloom 1.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
-    /* 阿波罗四驾太阳战车 · 斜向卷轴双侧拉幕破晓过场 */
-    .auth-chariot-curtain {
+    /* 阿波罗四驾太阳战车 · Canvas 2D 斜向卷轴双侧拉幕（零 DOM clip-path 闪烁 + 纯 GPU translate3d） */
+    #authChariotCurtainCanvas {
       position: fixed;
       inset: 0;
       z-index: 4;
       pointer-events: none;
-      opacity: 0;
-      background: radial-gradient(circle at 20% 80%, #17161B 0%, #0C0C10 65%, #08080B 100%);
-      will-change: clip-path, opacity;
     }
     #authChariotFx {
       position: fixed;
@@ -739,15 +736,16 @@
     }
     #authChariotRunner {
       position: fixed;
-      left: -420px;
-      top: 105%;
+      left: 0;
+      top: 0;
       width: 380px;
       height: 178px;
       z-index: 28;
       pointer-events: none;
       opacity: 0;
-      filter: drop-shadow(0 0 14px rgba(252, 212, 114, 0.85)) drop-shadow(0 0 28px rgba(226, 158, 52, 0.42));
-      will-change: transform, left, top, opacity;
+      transform: translate3d(-500px, 120vh, 0);
+      filter: drop-shadow(0 0 12px rgba(252, 212, 114, 0.82));
+      will-change: transform, opacity;
     }
     @media (max-width: 640px) {
       #authChariotRunner { width: 268px; height: 126px; }
@@ -759,6 +757,7 @@
     #authWingNear { transform-origin: 204px 82px; }
     #authWingFar  { transform-origin: 214px 76px; }
     .auth-fresco-page.auth-curtain-active .auth-fresco-dusk-veil { opacity: 0 !important; transition: none !important; }
+    .auth-fresco-page.auth-curtain-active .auth-fresco-bg::after { opacity: 1 !important; transition: none !important; }
     .auth-no-transition,
     .auth-no-transition *,
     .auth-no-transition *::before,
@@ -2395,11 +2394,10 @@
   <!-- 视图 6：独立全屏登录 / 注册页（初始极淡纯黑白冷暗浮影 → 太阳战车点亮天穹日轮后破晓渐变为彩色日光壁画） -->
   <!-- ======================================================= -->
   <div id="authView" class="hidden fixed inset-0 z-[55] flex overflow-y-auto auth-fresco-page auth-dusk">
-    <!-- 全页《雅典学院》壁画背景层 + 冷暗暮夜遮罩 + 四驾战车斜幕拉帘与破晓特效 -->
+    <!-- 全页《雅典学院》壁画背景层 + 冷暗暮夜遮罩 + Canvas 斜幕拉帘与四驾战车特效 -->
     <div class="auth-fresco-bg" aria-hidden="true"></div>
     <div class="auth-fresco-dusk-veil" aria-hidden="true"></div>
-    <div id="authChariotCurtainTop" class="auth-chariot-curtain" aria-hidden="true"></div>
-    <div id="authChariotCurtainBot" class="auth-chariot-curtain" aria-hidden="true"></div>
+    <canvas id="authChariotCurtainCanvas" aria-hidden="true"></canvas>
     <div id="authSunriseWave" aria-hidden="true"></div>
     <canvas id="authChariotFx" aria-hidden="true"></canvas>
     <div id="authChariotRunner" aria-hidden="true">
@@ -3000,13 +2998,11 @@
       if (authChariotRaf) { cancelAnimationFrame(authChariotRaf); authChariotRaf = null; }
       const view = document.getElementById("authView");
       if (view) view.classList.remove("auth-curtain-active");
-      const topC = document.getElementById("authChariotCurtainTop");
-      const botC = document.getElementById("authChariotCurtainBot");
+      const curtainCanvas = document.getElementById("authChariotCurtainCanvas");
       const runner = document.getElementById("authChariotRunner");
       const canvas = document.getElementById("authChariotFx");
-      if (topC) { topC.style.opacity = "0"; topC.style.clipPath = ""; }
-      if (botC) { botC.style.opacity = "0"; botC.style.clipPath = ""; }
-      if (runner) { runner.style.opacity = "0"; runner.style.left = "-420px"; }
+      if (curtainCanvas) { const c = curtainCanvas.getContext("2d"); if (c) c.clearRect(0, 0, curtainCanvas.width, curtainCanvas.height); }
+      if (runner) { runner.style.opacity = "0"; runner.style.transform = "translate3d(-500px, 120vh, 0)"; }
       if (canvas) { const ctx = canvas.getContext("2d"); if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height); }
     }
 
@@ -3069,13 +3065,12 @@
     function triggerAuthSunrise(originEl) {
       stopAuthChariotAnim();
       const view = document.getElementById("authView");
-      const topC = document.getElementById("authChariotCurtainTop");
-      const botC = document.getElementById("authChariotCurtainBot");
+      const curtainCanvas = document.getElementById("authChariotCurtainCanvas");
       const runner = document.getElementById("authChariotRunner");
       const wingNear = document.getElementById("authWingNear");
       const wingFar = document.getElementById("authWingFar");
       const canvas = document.getElementById("authChariotFx");
-      if (!view || !topC || !botC || !runner || !canvas) {
+      if (!view || !curtainCanvas || !runner || !canvas) {
         setAuthDuskMode(false, false);
         return;
       }
@@ -3083,6 +3078,13 @@
       const w = window.innerWidth || 1280;
       const h = window.innerHeight || 720;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      curtainCanvas.width = w * dpr;
+      curtainCanvas.height = h * dpr;
+      curtainCanvas.style.width = `${w}px`;
+      curtainCanvas.style.height = `${h}px`;
+      const cCtx = curtainCanvas.getContext("2d");
+      cCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       canvas.style.width = `${w}px`;
@@ -3090,11 +3092,13 @@
       const ctx = canvas.getContext("2d");
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 用双片斜向夜幕接管暮夜遮罩，同时底层显现真正彩色《雅典学院》日光壁画
-      topC.style.opacity = "1";
-      botC.style.opacity = "1";
-      topC.style.clipPath = "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)";
-      botC.style.clipPath = "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)";
+      // 预创建暮夜渐变画刷并先铺满首帧，再无缝隐藏 DOM 暮夜遮罩（杜绝首帧闪白与后续闪烁）
+      const duskGrad = cCtx.createRadialGradient(w * 0.22, h * 0.78, 0, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.85);
+      duskGrad.addColorStop(0, "#16151A");
+      duskGrad.addColorStop(0.62, "#0C0C10");
+      duskGrad.addColorStop(1, "#08080B");
+      cCtx.fillStyle = duskGrad;
+      cCtx.fillRect(0, 0, w, h);
       view.classList.add("auth-curtain-active");
 
       const startX = -150, startY = h + 40;
@@ -3108,8 +3112,9 @@
       const dur = 3100;
       const sparks = [];
       let textFlipped = false;
+      const rw = runner.offsetWidth || 380;
+      const rh = runner.offsetHeight || 178;
       const startTime = performance.now();
-      const pct = (px, py) => `${((px / w) * 100).toFixed(2)}% ${((py / h) * 100).toFixed(2)}%`;
 
       function step(now) {
         if (view.classList.contains("hidden")) { stopAuthChariotAnim(); return; }
@@ -3127,12 +3132,10 @@
         if (rawT < 0.06) alpha = rawT / 0.06;
         else if (rawT > 0.90) alpha = Math.max(0, (1 - rawT) / 0.10);
         const scale = 0.90 + 0.09 * Math.sin(t * Math.PI);
-        const rw = runner.offsetWidth || 380;
-        const rh = runner.offsetHeight || 178;
-        runner.style.left = `${(cx - rw * 0.56).toFixed(1)}px`;
-        runner.style.top = `${(cy - rh * 0.55 + bobY).toFixed(1)}px`;
+        const tx = cx - rw * 0.56;
+        const ty = cy - rh * 0.55 + bobY;
         runner.style.opacity = alpha.toFixed(3);
-        runner.style.transform = `rotate(${(angleDeg * 0.68).toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+        runner.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) rotate(${(angleDeg * 0.68).toFixed(2)}deg) scale(${scale.toFixed(3)})`;
 
         // 平展巨翼约每秒 1 次从容大扇动，下压阶段抖落重力飘洒的金色星芒
         const wingPhase = elapsedSec * Math.PI * 2.1;
@@ -3159,12 +3162,12 @@
           }
         }
 
-        // 双侧斜向卷轴夜幕沿战车两侧同步拉开
+        // === 单一 Canvas 2D 绘制双侧斜向卷轴夜幕（彻底零闪烁） ===
         const tipX = cx + ux * 52;
         const tipY = cy + uy * 52;
-        const openHalf = Math.pow(t, 1.05) * (Math.hypot(w, h) * 0.80);
-        const backDist = pathLen * 1.4;
-        const fwdDist = pathLen * 1.4;
+        const openHalf = Math.pow(t, 1.05) * (Math.hypot(w, h) * 0.82);
+        const backDist = pathLen * 1.45;
+        const fwdDist = pathLen * 1.45;
         const farSide = Math.hypot(w, h) * 1.65;
 
         const topBackX = tipX - ux * backDist + nTopX * (openHalf + backDist * 0.34);
@@ -3180,52 +3183,72 @@
         const botFarBackX = botBackX + nBotX * farSide, botFarBackY = botBackY + nBotY * farSide;
 
         const curtainOp = rawT < 0.84 ? 1 : Math.max(0, (1 - rawT) / 0.16);
-        topC.style.opacity = curtainOp.toFixed(3);
-        botC.style.opacity = curtainOp.toFixed(3);
-        topC.style.clipPath = `polygon(${pct(tipX, tipY)}, ${pct(fwdX, fwdY)}, ${pct(topFarFwdX, topFarFwdY)}, ${pct(topFarBackX, topFarBackY)}, ${pct(topBackX, topBackY)})`;
-        botC.style.clipPath = `polygon(${pct(tipX, tipY)}, ${pct(botBackX, botBackY)}, ${pct(botFarBackX, botFarBackY)}, ${pct(botFarFwdX, botFarFwdY)}, ${pct(fwdX, fwdY)})`;
+        cCtx.clearRect(0, 0, w, h);
+        if (curtainOp > 0.01) {
+          cCtx.save();
+          cCtx.globalAlpha = curtainOp;
+          cCtx.fillStyle = duskGrad;
 
-        if (!textFlipped && rawT > 0.30) {
+          // 左上夜幕帘
+          cCtx.beginPath();
+          cCtx.moveTo(tipX, tipY);
+          cCtx.lineTo(fwdX, fwdY);
+          cCtx.lineTo(topFarFwdX, topFarFwdY);
+          cCtx.lineTo(topFarBackX, topFarBackY);
+          cCtx.lineTo(topBackX, topBackY);
+          cCtx.closePath();
+          cCtx.fill();
+
+          // 右下夜幕帘
+          cCtx.beginPath();
+          cCtx.moveTo(tipX, tipY);
+          cCtx.lineTo(botBackX, botBackY);
+          cCtx.lineTo(botFarBackX, botFarBackY);
+          cCtx.lineTo(botFarFwdX, botFarFwdY);
+          cCtx.lineTo(fwdX, fwdY);
+          cCtx.closePath();
+          cCtx.fill();
+
+          // 卷轴金边光带与丝绸褶皱（同一 Canvas 同步绘制，严丝合缝）
+          const drawEdge = (x2, y2, nx, ny) => {
+            cCtx.beginPath();
+            cCtx.moveTo(tipX, tipY);
+            cCtx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 16, (tipY + y2) * 0.5 + ny * 16, x2, y2);
+            cCtx.strokeStyle = "rgba(246, 206, 108, 0.30)";
+            cCtx.lineWidth = 18;
+            cCtx.lineCap = "round";
+            cCtx.stroke();
+
+            cCtx.beginPath();
+            cCtx.moveTo(tipX, tipY);
+            cCtx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 12, (tipY + y2) * 0.5 + ny * 12, x2, y2);
+            const g = cCtx.createLinearGradient(tipX, tipY, x2, y2);
+            g.addColorStop(0, "rgba(255, 248, 218, 0.95)");
+            g.addColorStop(0.35, "rgba(242, 198, 96, 0.76)");
+            g.addColorStop(1, "rgba(198, 146, 54, 0.10)");
+            cCtx.strokeStyle = g;
+            cCtx.lineWidth = 2.4;
+            cCtx.stroke();
+
+            cCtx.beginPath();
+            cCtx.moveTo(tipX + nx * 11, tipY + ny * 11);
+            cCtx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 24, (tipY + y2) * 0.5 + ny * 24, x2 + nx * 13, y2 + ny * 13);
+            cCtx.strokeStyle = "rgba(235, 192, 98, 0.22)";
+            cCtx.lineWidth = 1;
+            cCtx.stroke();
+          };
+          drawEdge(topBackX, topBackY, nTopX, nTopY);
+          drawEdge(botBackX, botBackY, nBotX, nBotY);
+          cCtx.restore();
+        }
+
+        if (!textFlipped && rawT > 0.34) {
           textFlipped = true;
           setAuthDuskMode(false, false);
         }
 
+        // 顶层星芒粒子
         ctx.clearRect(0, 0, w, h);
-        if (curtainOp > 0.02) {
-          ctx.save();
-          ctx.globalAlpha = curtainOp;
-          const drawEdge = (x2, y2, nx, ny) => {
-            ctx.beginPath();
-            ctx.moveTo(tipX, tipY);
-            ctx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 18, (tipY + y2) * 0.5 + ny * 18, x2, y2);
-            ctx.strokeStyle = "rgba(246, 206, 108, 0.34)";
-            ctx.lineWidth = 20;
-            ctx.lineCap = "round";
-            ctx.stroke();
-
-            ctx.beginPath();
-            ctx.moveTo(tipX, tipY);
-            ctx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 13, (tipY + y2) * 0.5 + ny * 13, x2, y2);
-            const g = ctx.createLinearGradient(tipX, tipY, x2, y2);
-            g.addColorStop(0, "rgba(255, 248, 218, 0.96)");
-            g.addColorStop(0.35, "rgba(242, 198, 96, 0.78)");
-            g.addColorStop(1, "rgba(198, 146, 54, 0.12)");
-            ctx.strokeStyle = g;
-            ctx.lineWidth = 2.6;
-            ctx.stroke();
-
-            ctx.beginPath();
-            ctx.moveTo(tipX + nx * 12, tipY + ny * 12);
-            ctx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 26, (tipY + y2) * 0.5 + ny * 26, x2 + nx * 14, y2 + ny * 14);
-            ctx.strokeStyle = "rgba(235, 192, 98, 0.24)";
-            ctx.lineWidth = 1;
-            ctx.stroke();
-          };
-          drawEdge(topBackX, topBackY, nTopX, nTopY);
-          drawEdge(botBackX, botBackY, nBotX, nBotY);
-          ctx.restore();
-        }
-
         for (let i = sparks.length - 1; i >= 0; i--) {
           const p = sparks[i];
           p.x += p.vx; p.y += p.vy; p.vy += p.g; p.life -= p.decay;
