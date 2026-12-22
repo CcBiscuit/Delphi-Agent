@@ -721,6 +721,44 @@
     #authSunriseWave.blooming {
       animation: authSunriseBloom 1.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
+    /* 阿波罗四驾太阳战车 · 斜向卷轴双侧拉幕破晓过场 */
+    .auth-chariot-curtain {
+      position: fixed;
+      inset: 0;
+      z-index: 4;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(circle at 20% 80%, #17161B 0%, #0C0C10 65%, #08080B 100%);
+      will-change: clip-path, opacity;
+    }
+    #authChariotFx {
+      position: fixed;
+      inset: 0;
+      z-index: 25;
+      pointer-events: none;
+    }
+    #authChariotRunner {
+      position: fixed;
+      left: -420px;
+      top: 105%;
+      width: 380px;
+      height: 178px;
+      z-index: 28;
+      pointer-events: none;
+      opacity: 0;
+      filter: drop-shadow(0 0 14px rgba(252, 212, 114, 0.85)) drop-shadow(0 0 28px rgba(226, 158, 52, 0.42));
+      will-change: transform, left, top, opacity;
+    }
+    @media (max-width: 640px) {
+      #authChariotRunner { width: 268px; height: 126px; }
+    }
+    @keyframes authWheelSpin { to { transform: rotate(360deg); } }
+    @keyframes authCloakWave { from { transform: skewX(-6deg) scaleX(0.95); } to { transform: skewX(7deg) scaleX(1.05); } }
+    #authChariotRunner .auth-wheel-spin { transform-origin: 68px 110px; animation: authWheelSpin 0.26s linear infinite; }
+    #authChariotRunner .auth-cloak-wave { transform-origin: 74px 66px; animation: authCloakWave 0.24s ease-in-out infinite alternate; }
+    #authWingNear { transform-origin: 204px 82px; }
+    #authWingFar  { transform-origin: 214px 76px; }
+    .auth-fresco-page.auth-curtain-active .auth-fresco-dusk-veil { opacity: 0 !important; transition: none !important; }
     .auth-no-transition,
     .auth-no-transition *,
     .auth-no-transition *::before,
@@ -2297,10 +2335,74 @@
   <!-- 视图 6：独立全屏登录 / 注册页（初始极淡纯黑白冷暗浮影 → 太阳战车点亮天穹日轮后破晓渐变为彩色日光壁画） -->
   <!-- ======================================================= -->
   <div id="authView" class="hidden fixed inset-0 z-[55] flex overflow-y-auto auth-fresco-page auth-dusk">
-    <!-- 全页《雅典学院》壁画背景层 + 冷暗暮夜遮罩 + 日出扩散光波 -->
+    <!-- 全页《雅典学院》壁画背景层 + 冷暗暮夜遮罩 + 四驾战车斜幕拉帘与破晓特效 -->
     <div class="auth-fresco-bg" aria-hidden="true"></div>
     <div class="auth-fresco-dusk-veil" aria-hidden="true"></div>
+    <div id="authChariotCurtainTop" class="auth-chariot-curtain" aria-hidden="true"></div>
+    <div id="authChariotCurtainBot" class="auth-chariot-curtain" aria-hidden="true"></div>
     <div id="authSunriseWave" aria-hidden="true"></div>
+    <canvas id="authChariotFx" aria-hidden="true"></canvas>
+    <div id="authChariotRunner" aria-hidden="true">
+      <svg viewBox="0 0 356 168" class="w-full h-full overflow-visible" fill="none">
+        <defs>
+          <linearGradient id="authWingGrad" x1="0" y1="0.3" x2="1" y2="0.7">
+            <stop offset="0%" stop-color="#C88D2E" stop-opacity="0.22"/>
+            <stop offset="45%" stop-color="#F6CE70" stop-opacity="0.62"/>
+            <stop offset="100%" stop-color="#FFF9E0" stop-opacity="0.96"/>
+          </linearGradient>
+        </defs>
+        <g id="authWingFar" opacity="0.56">
+          <path d="M214 76 C180 46 118 26 42 30 C76 42 112 52 146 60 C102 52 62 52 30 62 C78 68 122 72 162 74 C118 74 82 78 58 88 C114 88 164 84 206 82 Z" fill="url(#authWingGrad)" stroke="#F3C96C" stroke-width="1.3" stroke-linejoin="round"/>
+        </g>
+        <g opacity="0.52">
+          <path d="M204 82 Q226 66 250 70 Q268 54 280 46 Q289 50 298 56 Q288 62 278 62 Q270 74 261 86 L220 88 Q207 88 204 82 Z" stroke="#E5B658" stroke-width="1.6" fill="#D59A38" fill-opacity="0.14" stroke-linejoin="round"/>
+          <path id="ac_h3_fl" stroke="#E8BC62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          <path id="ac_h3_bl" stroke="#D9A84C" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+        <g opacity="0.78">
+          <path d="M188 89 Q210 72 236 76 Q254 59 267 50 Q276 54 286 61 Q276 68 265 68 Q256 80 247 93 L204 95 Q191 95 188 89 Z" stroke="#F8D882" stroke-width="1.8" fill="#EBBF5C" fill-opacity="0.18" stroke-linejoin="round"/>
+          <path d="M244 66 Q253 53 263 51 M236 71 Q245 59 255 57" stroke="#FCE5A2" stroke-width="1.2" stroke-linecap="round"/>
+          <path id="ac_h2_fl" stroke="#FCE39A" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <path id="ac_h2_fl2" stroke="#E4B452" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path id="ac_h2_bl" stroke="#F6D072" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <path id="ac_h2_bl2" stroke="#E4B452" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+        <path d="M100 102 L198 94" stroke="#E9BC5C" stroke-width="2" stroke-linecap="round"/>
+        <path d="M102 72 Q160 72 266 54 M102 74 Q162 78 250 64 M102 76 Q158 82 236 74" stroke="#FCE4A0" stroke-width="1.05" opacity="0.88"/>
+        <g>
+          <path id="ac_h1_fl2" stroke="#E8B958" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <path id="ac_h1_bl2" stroke="#E8B958" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M170 96 Q194 78 224 82 Q244 63 257 53 Q266 57 278 65 Q266 73 255 73 Q245 86 234 100 L190 102 Q175 102 170 96 Z" stroke="#FFF6D6" stroke-width="2.15" fill="#F6CE70" fill-opacity="0.22" stroke-linejoin="round"/>
+          <path d="M232 83 Q242 90 236 98 M246 65 Q255 69 261 69" stroke="#FFF2C2" stroke-width="1.25" stroke-linecap="round"/>
+          <path d="M234 70 Q242 57 253 54 M226 75 Q234 63 245 60 M218 79 Q226 69 235 67" stroke="#FFF4CC" stroke-width="1.35" stroke-linecap="round"/>
+          <path d="M170 97 Q150 94 137 105 Q150 103 166 101" stroke="#FCE298" stroke-width="1.8" fill="#F4C968" fill-opacity="0.22" stroke-linecap="round"/>
+          <path id="ac_h1_fl" stroke="#FFF7DA" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"/>
+          <path id="ac_h1_bl" stroke="#FFF4CC" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+        <g id="authWingNear">
+          <path d="M204 82 C172 48 104 20 14 24 C56 38 98 48 140 58 C88 48 42 50 4 62 C58 68 112 72 158 75 C106 76 62 82 32 95 C96 94 156 89 198 86 Z" fill="url(#authWingGrad)" stroke="#FFF6D8" stroke-width="1.85" stroke-linejoin="round"/>
+          <path d="M200 81 C156 56 96 36 28 32 M194 82 C146 66 84 58 22 62 M188 83 C142 78 94 80 48 88" stroke="#FFF9E4" stroke-width="1.15" opacity="0.88" stroke-linecap="round"/>
+        </g>
+        <g>
+          <path class="auth-cloak-wave" d="M76 62 Q40 54 18 70 Q38 80 72 76 Q50 84 26 88 Q52 90 76 82" stroke="#FFE69D" stroke-width="1.8" fill="#F4C968" fill-opacity="0.28" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M82 37v6M74 41l4 4M90 41l-4 4M70 49h5M89 49h5" stroke="#FFF3C4" stroke-width="1.35" stroke-linecap="round"/>
+          <circle cx="82" cy="52" r="6" stroke="#FFF6D6" stroke-width="1.9" fill="#F7D57E" fill-opacity="0.22"/>
+          <path d="M82 58 L78 90 M82 64 L102 72 M79 67 L98 76" stroke="#FFF0BE" stroke-width="2" stroke-linecap="round"/>
+          <path d="M74 61 L89 63 L87 90 L71 90 Z" stroke="#F8D884" stroke-width="1.35" fill="#F6CF72" fill-opacity="0.18"/>
+        </g>
+        <g>
+          <path d="M40 106 L106 106 Q116 78 96 69 L60 74 Q46 86 40 106 Z" stroke="#FFE394" stroke-width="2.2" fill="#E8B850" fill-opacity="0.24" stroke-linejoin="round"/>
+          <path d="M50 98 H100 M56 86 H98 M62 86 V94 H70 V90 H66 M78 86 V94 H86 V90 H82" stroke="#FFF2C2" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+          <path d="M40 102 Q28 98 30 88 Q36 82 42 88" stroke="#F7D278" stroke-width="1.6" stroke-linecap="round"/>
+        </g>
+        <g class="auth-wheel-spin">
+          <circle cx="68" cy="110" r="20" stroke="#FFF0BE" stroke-width="2.4"/>
+          <circle cx="68" cy="110" r="15.5" stroke="#E5B24B" stroke-width="1.05" stroke-dasharray="3 3"/>
+          <circle cx="68" cy="110" r="4.2" fill="#FFF7D8" stroke="#D99B38" stroke-width="1.2"/>
+          <path d="M68 90v40M48 110h40M53.9 95.9l28.2 28.2M78.1 95.9l-28.2 28.2M58 92.7l20 34.6M78 92.7l-20 34.6" stroke="#F8D67E" stroke-width="1.25"/>
+        </g>
+      </svg>
+    </div>
 
     <!-- 左侧表单区（占左至 0.618 黄金分割线） -->
     <div class="relative z-10 w-full lg:w-[61.8%] shrink-0 min-h-full flex flex-col justify-between px-6 sm:px-12 py-6">
@@ -2832,7 +2934,58 @@
       setTimeout(() => document.getElementById("authEmailInput")?.focus(), 60);
     }
 
+    let authChariotRaf = null;
+
+    function stopAuthChariotAnim() {
+      if (authChariotRaf) { cancelAnimationFrame(authChariotRaf); authChariotRaf = null; }
+      const view = document.getElementById("authView");
+      if (view) view.classList.remove("auth-curtain-active");
+      const topC = document.getElementById("authChariotCurtainTop");
+      const botC = document.getElementById("authChariotCurtainBot");
+      const runner = document.getElementById("authChariotRunner");
+      const canvas = document.getElementById("authChariotFx");
+      if (topC) { topC.style.opacity = "0"; topC.style.clipPath = ""; }
+      if (botC) { botC.style.opacity = "0"; botC.style.clipPath = ""; }
+      if (runner) { runner.style.opacity = "0"; runner.style.left = "-420px"; }
+      if (canvas) { const ctx = canvas.getContext("2d"); if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height); }
+    }
+
+    function buildAuthHorseLeg(hipX, hipY, upperLen, lowerLen, phase, isFront) {
+      const s = Math.sin(phase);
+      const c = Math.cos(phase);
+      let upperAng, kneeBend;
+      if (isFront) {
+        upperAng = s * 0.62 + 0.14;
+        kneeBend = -(0.12 + Math.max(0, c) * 1.08);
+      } else {
+        upperAng = s * 0.58 - 0.16;
+        kneeBend = 0.16 + Math.max(0, s) * 0.68;
+      }
+      const kx = hipX + Math.sin(upperAng) * upperLen;
+      const ky = hipY + Math.cos(upperAng) * upperLen;
+      const la = upperAng + kneeBend;
+      const hx = kx + Math.sin(la) * lowerLen;
+      const hy = ky + Math.cos(la) * lowerLen;
+      const tx = hx + (isFront ? 3.5 : 2.8);
+      return `M${hipX.toFixed(1)} ${hipY.toFixed(1)} L${kx.toFixed(1)} ${ky.toFixed(1)} L${hx.toFixed(1)} ${hy.toFixed(1)} L${tx.toFixed(1)} ${(hy + 1).toFixed(1)}`;
+    }
+
+    function updateAuthChariotLegs(strideRad) {
+      const setD = (id, d) => { const el = document.getElementById(id); if (el) el.setAttribute("d", d); };
+      setD("ac_h1_fl",  buildAuthHorseLeg(228, 98, 17, 17, strideRad, true));
+      setD("ac_h1_fl2", buildAuthHorseLeg(221, 99, 16, 16, strideRad + 1.15, true));
+      setD("ac_h1_bl",  buildAuthHorseLeg(186, 100, 18, 17, strideRad + 2.75, false));
+      setD("ac_h1_bl2", buildAuthHorseLeg(192, 100, 17, 16, strideRad + 3.85, false));
+      setD("ac_h2_fl",  buildAuthHorseLeg(244, 91, 16, 15, strideRad + 0.9, true));
+      setD("ac_h2_fl2", buildAuthHorseLeg(238, 92, 15, 14, strideRad + 2.0, true));
+      setD("ac_h2_bl",  buildAuthHorseLeg(202, 93, 16, 15, strideRad + 3.6, false));
+      setD("ac_h2_bl2", buildAuthHorseLeg(208, 93, 15, 14, strideRad + 4.7, false));
+      setD("ac_h3_fl",  buildAuthHorseLeg(258, 84, 15, 14, strideRad + 1.9, true));
+      setD("ac_h3_bl",  buildAuthHorseLeg(218, 86, 15, 14, strideRad + 4.5, false));
+    }
+
     function closeAuthView() {
+      stopAuthChariotAnim();
       const wave = document.getElementById("authSunriseWave");
       if (wave) wave.classList.remove("blooming");
       document.getElementById("authView").classList.add("hidden");
@@ -2854,30 +3007,203 @@
     }
 
     function triggerAuthSunrise(originEl) {
-      const wave = document.getElementById("authSunriseWave");
-      if (wave) {
-        let cx = window.innerWidth * 0.32;
-        let cy = window.innerHeight * 0.52;
-        if (originEl && typeof originEl.getBoundingClientRect === "function") {
-          const r = originEl.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            cx = r.left + r.width / 2;
-            cy = r.top + r.height / 2;
+      stopAuthChariotAnim();
+      const view = document.getElementById("authView");
+      const topC = document.getElementById("authChariotCurtainTop");
+      const botC = document.getElementById("authChariotCurtainBot");
+      const runner = document.getElementById("authChariotRunner");
+      const wingNear = document.getElementById("authWingNear");
+      const wingFar = document.getElementById("authWingFar");
+      const canvas = document.getElementById("authChariotFx");
+      if (!view || !topC || !botC || !runner || !canvas) {
+        setAuthDuskMode(false, false);
+        return;
+      }
+
+      const w = window.innerWidth || 1280;
+      const h = window.innerHeight || 720;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // 用双片斜向夜幕接管暮夜遮罩，同时底层显现真正彩色《雅典学院》日光壁画
+      topC.style.opacity = "1";
+      botC.style.opacity = "1";
+      topC.style.clipPath = "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)";
+      botC.style.clipPath = "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)";
+      view.classList.add("auth-curtain-active");
+
+      const startX = -150, startY = h + 40;
+      const endX = w + 150, endY = -40;
+      const dx = endX - startX, dy = endY - startY;
+      const pathLen = Math.hypot(dx, dy);
+      const ux = dx / pathLen, uy = dy / pathLen;
+      const nTopX = uy, nTopY = -ux;
+      const nBotX = -uy, nBotY = ux;
+      const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+      const dur = 3100;
+      const sparks = [];
+      let textFlipped = false;
+      const startTime = performance.now();
+      const pct = (px, py) => `${((px / w) * 100).toFixed(2)}% ${((py / h) * 100).toFixed(2)}%`;
+
+      function step(now) {
+        if (view.classList.contains("hidden")) { stopAuthChariotAnim(); return; }
+        const rawT = Math.min(1, (now - startTime) / dur);
+        const t = rawT < 0.5 ? 2 * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
+        const elapsedSec = (now - startTime) / 1000;
+
+        const cx = startX + dx * t;
+        const cy = startY + dy * t;
+        const strideRad = elapsedSec * Math.PI * 2.9;
+        updateAuthChariotLegs(strideRad);
+        const bobY = Math.sin(strideRad) * 2.8;
+
+        let alpha = 1;
+        if (rawT < 0.06) alpha = rawT / 0.06;
+        else if (rawT > 0.90) alpha = Math.max(0, (1 - rawT) / 0.10);
+        const scale = 0.90 + 0.09 * Math.sin(t * Math.PI);
+        const rw = runner.offsetWidth || 380;
+        const rh = runner.offsetHeight || 178;
+        runner.style.left = `${(cx - rw * 0.56).toFixed(1)}px`;
+        runner.style.top = `${(cy - rh * 0.55 + bobY).toFixed(1)}px`;
+        runner.style.opacity = alpha.toFixed(3);
+        runner.style.transform = `rotate(${(angleDeg * 0.68).toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+
+        // 平展巨翼约每秒 1 次从容大扇动，下压阶段抖落重力飘洒的金色星芒
+        const wingPhase = elapsedSec * Math.PI * 2.1;
+        const wingSin = Math.sin(wingPhase);
+        const wingCos = Math.cos(wingPhase);
+        if (wingNear) wingNear.style.transform = `rotate(${(2 + wingSin * 13).toFixed(1)}deg) scaleY(${(1 - wingSin * 0.16).toFixed(3)})`;
+        if (wingFar) wingFar.style.transform = `rotate(${(2 + Math.sin(wingPhase - 0.55) * 11).toFixed(1)}deg) scaleY(${(1 - Math.sin(wingPhase - 0.55) * 0.14).toFixed(3)})`;
+
+        if (rawT > 0.04 && rawT < 0.92 && wingCos > 0.25) {
+          const dropCount = wingCos > 0.72 ? 4 : 2;
+          for (let i = 0; i < dropCount; i++) {
+            const spanOffset = -30 - Math.random() * 130;
+            sparks.push({
+              x: cx + ux * spanOffset + nTopX * (18 + Math.random() * 20),
+              y: cy + uy * spanOffset + nTopY * (18 + Math.random() * 20),
+              vx: -ux * (0.25 + Math.random() * 0.85) + (Math.random() - 0.5) * 0.6,
+              vy: 0.8 + Math.random() * 1.5,
+              g: 0.025 + Math.random() * 0.018,
+              r: 1.2 + Math.random() * 2.4,
+              star: Math.random() > 0.52,
+              life: 1,
+              decay: 0.011 + Math.random() * 0.012,
+            });
           }
         }
-        wave.style.left = `${cx}px`;
-        wave.style.top = `${cy}px`;
-        wave.classList.remove("blooming");
-        void wave.offsetWidth;
-        wave.classList.add("blooming");
-        clearTimeout(wave._clearTimer);
-        wave._clearTimer = setTimeout(() => wave.classList.remove("blooming"), 1350);
+
+        // 双侧斜向卷轴夜幕沿战车两侧同步拉开
+        const tipX = cx + ux * 52;
+        const tipY = cy + uy * 52;
+        const openHalf = Math.pow(t, 1.05) * (Math.hypot(w, h) * 0.80);
+        const backDist = pathLen * 1.4;
+        const fwdDist = pathLen * 1.4;
+        const farSide = Math.hypot(w, h) * 1.65;
+
+        const topBackX = tipX - ux * backDist + nTopX * (openHalf + backDist * 0.34);
+        const topBackY = tipY - uy * backDist + nTopY * (openHalf + backDist * 0.34);
+        const fwdX = tipX + ux * fwdDist;
+        const fwdY = tipY + uy * fwdDist;
+        const topFarFwdX = fwdX + nTopX * farSide, topFarFwdY = fwdY + nTopY * farSide;
+        const topFarBackX = topBackX + nTopX * farSide, topFarBackY = topBackY + nTopY * farSide;
+
+        const botBackX = tipX - ux * backDist + nBotX * (openHalf + backDist * 0.34);
+        const botBackY = tipY - uy * backDist + nBotY * (openHalf + backDist * 0.34);
+        const botFarFwdX = fwdX + nBotX * farSide, botFarFwdY = fwdY + nBotY * farSide;
+        const botFarBackX = botBackX + nBotX * farSide, botFarBackY = botBackY + nBotY * farSide;
+
+        const curtainOp = rawT < 0.84 ? 1 : Math.max(0, (1 - rawT) / 0.16);
+        topC.style.opacity = curtainOp.toFixed(3);
+        botC.style.opacity = curtainOp.toFixed(3);
+        topC.style.clipPath = `polygon(${pct(tipX, tipY)}, ${pct(fwdX, fwdY)}, ${pct(topFarFwdX, topFarFwdY)}, ${pct(topFarBackX, topFarBackY)}, ${pct(topBackX, topBackY)})`;
+        botC.style.clipPath = `polygon(${pct(tipX, tipY)}, ${pct(botBackX, botBackY)}, ${pct(botFarBackX, botFarBackY)}, ${pct(botFarFwdX, botFarFwdY)}, ${pct(fwdX, fwdY)})`;
+
+        if (!textFlipped && rawT > 0.30) {
+          textFlipped = true;
+          setAuthDuskMode(false, false);
+        }
+
+        ctx.clearRect(0, 0, w, h);
+        if (curtainOp > 0.02) {
+          ctx.save();
+          ctx.globalAlpha = curtainOp;
+          const drawEdge = (x2, y2, nx, ny) => {
+            ctx.beginPath();
+            ctx.moveTo(tipX, tipY);
+            ctx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 18, (tipY + y2) * 0.5 + ny * 18, x2, y2);
+            ctx.strokeStyle = "rgba(246, 206, 108, 0.34)";
+            ctx.lineWidth = 20;
+            ctx.lineCap = "round";
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(tipX, tipY);
+            ctx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 13, (tipY + y2) * 0.5 + ny * 13, x2, y2);
+            const g = ctx.createLinearGradient(tipX, tipY, x2, y2);
+            g.addColorStop(0, "rgba(255, 248, 218, 0.96)");
+            g.addColorStop(0.35, "rgba(242, 198, 96, 0.78)");
+            g.addColorStop(1, "rgba(198, 146, 54, 0.12)");
+            ctx.strokeStyle = g;
+            ctx.lineWidth = 2.6;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(tipX + nx * 12, tipY + ny * 12);
+            ctx.quadraticCurveTo((tipX + x2) * 0.5 + nx * 26, (tipY + y2) * 0.5 + ny * 26, x2 + nx * 14, y2 + ny * 14);
+            ctx.strokeStyle = "rgba(235, 192, 98, 0.24)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          };
+          drawEdge(topBackX, topBackY, nTopX, nTopY);
+          drawEdge(botBackX, botBackY, nBotX, nBotY);
+          ctx.restore();
+        }
+
+        for (let i = sparks.length - 1; i >= 0; i--) {
+          const p = sparks[i];
+          p.x += p.vx; p.y += p.vy; p.vy += p.g; p.life -= p.decay;
+          if (p.life <= 0 || p.y > h + 24) { sparks.splice(i, 1); continue; }
+          if (p.star) {
+            const s = p.r * 2.15;
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.fillStyle = `rgba(255, 242, 186, ${(p.life * 0.95).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.moveTo(0, -s); ctx.lineTo(s * 0.26, -s * 0.26);
+            ctx.lineTo(s, 0); ctx.lineTo(s * 0.26, s * 0.26);
+            ctx.lineTo(0, s); ctx.lineTo(-s * 0.26, s * 0.26);
+            ctx.lineTo(-s, 0); ctx.lineTo(-s * 0.26, -s * 0.26);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          } else {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(248, 210, 108, ${(p.life * 0.88).toFixed(2)})`;
+            ctx.fill();
+          }
+        }
+
+        if (rawT < 1 || sparks.length > 0) {
+          authChariotRaf = requestAnimationFrame(step);
+        } else {
+          setAuthDuskMode(false, false);
+          stopAuthChariotAnim();
+        }
       }
-      // 略停 80ms 让金色日出光波从日轮迸发，随后整页从石板浮雕暮夜平滑渐亮为晨曦浅色壁画
-      setTimeout(() => setAuthDuskMode(false, false), 80);
+
+      authChariotRaf = requestAnimationFrame(step);
     }
 
     function resetAuthToEmailStep(instant = false) {
+      stopAuthChariotAnim();
       showAuthError("");
       authHumanToken = "";
       authHumanChallengeId = "";

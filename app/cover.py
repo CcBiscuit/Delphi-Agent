@@ -23,11 +23,11 @@ _EXT_HREF_RE = re.compile(r"\s+(?:xlink:)?href\s*=\s*([\"'])\s*https?://[^\"']*\
 
 COVER_SYSTEM_PROMPT = """你是 Delphi 作品市场的封面艺术总监，擅长为互动小游戏与轻量应用创作精致、高级的 16:9 矢量 SVG 封面插画。
 
-请根据用户提供的作品名称、简介、分类以及页面配色线索，输出一个纯 SVG 封面图：
+请根据用户提供的作品名称、简介、分类、页面文字线索与配色，输出一个纯 SVG 封面图：
 1. 必须直接输出单个完整 `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">...</svg>`，不要附带任何解释或多余说明。
-2. 严禁包含 `<script>`、`<foreignObject>`、事件属性（如 `onclick`）或任何外部图片/字体链接。
+2. 严禁包含 `<script>`、`<foreignObject>`、事件属性（如 `onclick`）或任何外部图片/字体链接；引用内部渐变请直接用 `href="#id"`，不要使用 `xlink:href`，不要在文本中出现未转义的 `&`。
 3. 视觉要求：
-   - 构图饱满、层次丰富（使用 `<defs>` 线性/径向渐变、几何光晕、卡片/道具/角色/界面剪影等至少 12 个图形元素），一眼就能看出作品主题。
+   - 构图饱满、风格贴合作品真实主题（使用 `<defs>` 线性/径向渐变、道具/角色/界面剪影等 14~32 个精炼图形元素），不同作品封面必须有鲜明辨识度，一眼看出玩法或功能。
    - 封面画面中不要出现乱码文字或长段文字，优先用纯净图形符号与光影表达主题。
    - 色调克制而有高级感，可融合作品自身的主题色与暖金/赤陶/象牙白点缀。"""
 
@@ -49,9 +49,14 @@ def _is_usable_accent(hex_color: str) -> bool:
     return 35 <= luma <= 220 and sat >= 24
 
 
+_STYLE_SCRIPT_RE = re.compile(r"<(?:style|script)\b[\s\S]*?</(?:style|script)>", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_STRAY_AMP_RE = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)")
+
+
 def extract_html_visual_hints(html: str) -> dict[str, Any]:
-    """从作品 HTML 源码中提取配色与视觉线索。"""
-    sample = (html or "")[:12000]
+    """从作品 HTML 源码中提取配色、标题与可见正文线索（剔除 CSS/JS 防止关键词误判）。"""
+    sample = (html or "")[:16000]
     raw_colors = [_normalize_hex(m.group(0)) for m in _HEX_COLOR_RE.finditer(sample)]
     seen: list[str] = []
     for col in raw_colors:
@@ -62,10 +67,15 @@ def extract_html_visual_hints(html: str) -> dict[str, Any]:
 
     title_match = re.search(r"<title[^>]*>(.*?)</title>", sample, re.IGNORECASE | re.DOTALL)
     html_title = re.sub(r"\s+", " ", title_match.group(1)).strip()[:40] if title_match else ""
+    body_match = re.search(r"<body\b[^>]*>([\s\S]*?)</body>", sample, re.IGNORECASE)
+    body_raw = body_match.group(1) if body_match else sample
+    body_no_code = _STYLE_SCRIPT_RE.sub(" ", body_raw)
+    visible_text = re.sub(r"\s+", " ", _HTML_TAG_RE.sub(" ", body_no_code)).strip()[:360]
     has_canvas = bool(re.search(r"<canvas\b", sample, re.IGNORECASE))
     return {
         "colors": seen,
         "html_title": html_title,
+        "visible_text": visible_text,
         "has_canvas": has_canvas,
     }
 
@@ -96,9 +106,12 @@ def sanitize_svg(raw_text: str) -> str | None:
     # 拒绝 DOCTYPE / ENTITY（防 XXE / 实体扩展）
     if re.search(r"<!(?:DOCTYPE|ENTITY)\b", candidate, re.IGNORECASE):
         return None
+    # 兼容大模型偶发写出未声明命名空间的 xlink:href 与裸 &（安全策略仍在下方白名单层严格执行）
+    normalized = re.sub(r"\bxlink:href\s*=", "href=", candidate, flags=re.IGNORECASE)
+    normalized = _STRAY_AMP_RE.sub("&amp;", normalized)
     try:
         ET.register_namespace("", "http://www.w3.org/2000/svg")
-        root = ET.fromstring(candidate)
+        root = ET.fromstring(normalized)
     except ET.ParseError:
         return None
 
@@ -160,34 +173,60 @@ def sanitize_svg(raw_text: str) -> str | None:
     return svg_out
 
 
-def _detect_theme(title: str, description: str, category: str, tag: str, html: str) -> str:
-    blob = f"{title} {description} {tag} {(html or '')[:2000]}".lower()
-    if any(k in blob for k in ("太空", "星际", "射击", "弹幕", "战机", "space", "shooter", "laser", "boss")):
-        return "space"
-    if any(k in blob for k in ("贪吃蛇", "snake")):
+def _has_kw(blob: str, zh_words: tuple[str, ...], en_words: tuple[str, ...] = ()) -> bool:
+    if any(w in blob for w in zh_words):
+        return True
+    for ew in en_words:
+        if re.search(rf"\b{ew}\b", blob):
+            return True
+    return False
+
+
+def _match_theme_blob(blob: str) -> str | None:
+    if _has_kw(blob, ("贪吃蛇",), ("snake",)):
         return "snake"
-    if any(k in blob for k in ("2048", "数字合成", "滑块")):
+    if _has_kw(blob, ("2048", "数字合成", "滑块"), ("2048",)):
         return "grid2048"
-    if any(k in blob for k in ("打砖块", "砖块", "brick", "breakout", "pong")):
+    if _has_kw(blob, ("打砖块", "弹砖块", "乒乓"), ("breakout", "arkanoid", "pong", "brick")):
         return "brick"
-    if any(k in blob for k in ("扫雷", "mine", "棋盘", "五子棋", "象棋", "chess")):
+    if _has_kw(blob, ("扫雷", "五子棋", "象棋", "围棋", "棋盘", "井字棋"), ("minesweeper", "chess", "gomoku", "tic-tac-toe")):
         return "board"
-    if any(k in blob for k in ("翻牌", "记忆", "闪卡", "卡牌", "card", "memory", "flip")):
+    if _has_kw(blob, ("翻牌", "记忆", "闪卡", "卡牌", "抽卡", "扑克"), ("flashcard", "memory", "poker", "blackjack", "tarot")):
         return "cards"
-    if any(k in blob for k in ("方块", "tetris", "俄罗斯", "消除")):
+    if _has_kw(blob, ("俄罗斯", "方块", "消除", "消消乐", "拼图"), ("tetris", "puzzle", "match-3")):
         return "blocks"
-    if any(k in blob for k in ("水果", "西瓜", "合成", "弹球", "球", "ball", "merge")):
+    if _has_kw(blob, ("飞鸟", "小鸟", "跑酷", "跳跃", "伊卡洛斯", "像素鸟"), ("flappy", "runner", "dino", "jumper")):
+        return "bird"
+    if _has_kw(blob, ("水果", "西瓜", "合成", "弹球", "台球", "保龄球"), ("merge", "pinball", "billiard")):
         return "orbs"
-    if any(k in blob for k in ("番茄", "计时", "专注", "倒计时", "倒数", "pomodoro", "timer", "clock")):
+    if _has_kw(blob, ("太空", "星际", "战机", "弹幕", "雷电", "飞机大战", "射击"), ("spaceship", "starfighter", "shooter", "invader", "galaxy")):
+        return "space"
+    if _has_kw(blob, ("番茄", "计时", "专注", "倒计时", "倒数", "时钟", "秒表"), ("pomodoro", "timer", "stopwatch", "countdown", "clock")):
         return "timer"
-    if any(k in blob for k in ("记账", "账本", "财务", "消费", "预算", "支出", "ledger", "finance")):
+    if _has_kw(blob, ("记账", "账本", "财务", "消费", "预算", "支出", "收支", "计算器", "汇率"), ("ledger", "finance", "expense", "budget", "calculator")):
         return "chart"
-    if any(k in blob for k in ("看板", "待办", "任务", "计划", "todo", "kanban", "habit", "打卡")):
+    if _has_kw(blob, ("看板", "待办", "任务", "计划", "习惯", "打卡", "日程", "清单"), ("todo", "kanban", "habit", "planner", "checklist")):
         return "kanban"
-    if any(k in blob for k in ("转盘", "抽签", "决定", "吃什么", "wheel", "spin")):
+    if _has_kw(blob, ("转盘", "抽签", "决定", "吃什么", "大转盘", "骰子"), ("wheel", "roulette", "dice", "spinner")):
         return "wheel"
-    if any(k in blob for k in ("笔记", "markdown", "文档", "写作", "日记", "note")):
+    if _has_kw(blob, ("笔记", "文档", "写作", "日记", "备忘录", "便签", "手账"), ("markdown", "notepad", "journal", "diary", "memo", "notes")):
         return "notes"
+    if _has_kw(blob, ("音乐", "钢琴", "节拍", "吉他", "木鱼", "白噪音", "合成器"), ("music", "piano", "synth", "metronome", "beat")):
+        return "music"
+    return None
+
+
+def _detect_theme(title: str, description: str, category: str, tag: str, html: str) -> str:
+    # 第一优先级：作品标题、简介与标签；第二优先级：页面 <title> 与可见文字（绝不扫描原始 CSS）
+    primary = f"{title} {description} {tag}".lower()
+    matched = _match_theme_blob(primary)
+    if matched:
+        return matched
+    hints = extract_html_visual_hints(html)
+    secondary = f"{hints['html_title']} {hints['visible_text']}".lower()
+    matched = _match_theme_blob(secondary)
+    if matched:
+        return matched
     return "app_generic" if category == "app" else "game_generic"
 
 
@@ -361,6 +400,34 @@ def build_fallback_cover_svg(
         <rect x="324" y="242" width="44" height="44" rx="8" fill="#5D8766"/>
         <rect x="374" y="242" width="44" height="44" rx="8" fill="#5D8766"/>
         """
+    elif theme == "bird":
+        art = f"""
+        <circle cx="510" cy="86" r="46" fill="{gold}" fill-opacity="0.28"/>
+        <circle cx="510" cy="86" r="24" fill="{gold}" fill-opacity="0.78"/>
+        <rect x="372" y="18" width="52" height="122" rx="8" fill="#FAF6EC" fill-opacity="0.22" stroke="{gold}" stroke-width="2"/>
+        <rect x="372" y="232" width="52" height="110" rx="8" fill="#FAF6EC" fill-opacity="0.22" stroke="{gold}" stroke-width="2"/>
+        <rect x="148" y="18" width="46" height="86" rx="8" fill="#FAF6EC" fill-opacity="0.16" stroke="{gold}" stroke-opacity="0.55" stroke-width="1.6"/>
+        <rect x="148" y="218" width="46" height="124" rx="8" fill="#FAF6EC" fill-opacity="0.16" stroke="{gold}" stroke-opacity="0.55" stroke-width="1.6"/>
+        <path d="M214 198 Q254 146 312 164 Q292 184 268 188 Q296 190 318 202 Q266 226 214 198 Z" fill="#FAF6EC" stroke="{gold}" stroke-width="2.5"/>
+        <path d="M250 174 Q224 128 178 134 Q206 164 236 180 Z" fill="{gold}" fill-opacity="0.88"/>
+        <circle cx="290" cy="176" r="4.5" fill="{accent}"/>
+        """
+    elif theme == "music":
+        art = f"""
+        <rect x="136" y="74" width="368" height="212" rx="22" fill="#FAF7F0" fill-opacity="0.94"/>
+        <rect x="168" y="114" width="38" height="132" rx="6" fill="#FFFFFF" stroke="#D5C8B2" stroke-width="2"/>
+        <rect x="212" y="114" width="38" height="132" rx="6" fill="#FFFFFF" stroke="#D5C8B2" stroke-width="2"/>
+        <rect x="256" y="114" width="38" height="132" rx="6" fill="#FFFFFF" stroke="#D5C8B2" stroke-width="2"/>
+        <rect x="300" y="114" width="38" height="132" rx="6" fill="#FFFFFF" stroke="#D5C8B2" stroke-width="2"/>
+        <rect x="344" y="114" width="38" height="132" rx="6" fill="#FFFFFF" stroke="#D5C8B2" stroke-width="2"/>
+        <rect x="388" y="114" width="38" height="132" rx="6" fill="#FFFFFF" stroke="#D5C8B2" stroke-width="2"/>
+        <rect x="432" y="114" width="38" height="132" rx="6" fill="#FFFFFF" stroke="#D5C8B2" stroke-width="2"/>
+        <rect x="196" y="114" width="24" height="78" rx="5" fill="#261F18"/>
+        <rect x="240" y="114" width="24" height="78" rx="5" fill="#261F18"/>
+        <rect x="328" y="114" width="24" height="78" rx="5" fill="{accent}"/>
+        <rect x="372" y="114" width="24" height="78" rx="5" fill="#261F18"/>
+        <rect x="416" y="114" width="24" height="78" rx="5" fill="{gold}"/>
+        """
     elif theme == "orbs":
         art = f"""
         <circle cx="244" cy="212" r="56" fill="{accent}" fill-opacity="0.9"/>
@@ -434,18 +501,21 @@ async def generate_auto_cover_svg(
             hints = extract_html_visual_hints(html)
             color_hint = ", ".join(hints["colors"]) if hints["colors"] else "暖象牙白、古金色、赤陶红"
             cat_label = "轻量应用" if category == "app" else "互动小游戏"
+            page_snippet = hints["visible_text"][:180] if hints.get("visible_text") else ""
             user_prompt = (
                 f"作品名称：{title}\n"
+                f"页面标题：{hints.get('html_title') or title}\n"
                 f"作品类型：{cat_label}（标签：{tag or '原创'}）\n"
                 f"作品简介：{description or '一个可直接在浏览器中体验的创意作品'}\n"
+                f"页面关键文字：{page_snippet or '无'}\n"
                 f"源码提取色板：{color_hint}\n"
                 f"页面特征：{'包含 Canvas 互动画面' if hints['has_canvas'] else '现代化交互界面卡片'}\n\n"
-                "请直接输出完整的 640x360 SVG 封面插画代码。"
+                "请紧扣上述作品主题创作独一无二的 640x360 SVG 封面插画代码。"
             )
             client = (
                 client_factory(cfg)
                 if client_factory is not None
-                else AsyncOpenAI(api_key=api_key, base_url=base_url or None, timeout=25.0)
+                else AsyncOpenAI(api_key=api_key, base_url=base_url or None, timeout=45.0)
             )
             resp = await client.chat.completions.create(
                 model=model or "deepseek-chat",
@@ -453,8 +523,8 @@ async def generate_auto_cover_svg(
                     {"role": "system", "content": COVER_SYSTEM_PROMPT},
                     {"role": "user", "content": user_prompt},
                 ],
-                temperature=0.7,
-                max_tokens=1800,
+                temperature=0.75,
+                max_tokens=4096,
             )
             raw = (resp.choices[0].message.content or "").strip()
             if usage_tracker is not None:
