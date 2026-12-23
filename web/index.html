@@ -317,6 +317,43 @@
     }
 
     /* 移动端防按钮折行与导航单行自适应优化 */
+    /* 作品全屏体验模式（原生 Fullscreen + iOS/移动端 CSS 全视口兜底） */
+    .delphi-pseudo-fs {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100vw !important;
+      height: 100dvh !important;
+      max-width: none !important;
+      max-height: none !important;
+      margin: 0 !important;
+      border-radius: 0 !important;
+      border: none !important;
+      z-index: 200 !important;
+      background: #12100E !important;
+    }
+    .delphi-fs-exit-btn {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      z-index: 210;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(24, 20, 16, 0.86);
+      color: #FAF4E8;
+      border: 1px solid rgba(216, 178, 102, 0.45);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    .delphi-fs-exit-btn:hover { background: rgba(38, 30, 22, 0.96); }
+    :fullscreen .delphi-fs-exit-btn { position: absolute; }
+
     @media (max-width: 767px) {
       .market-tabs-bar {
         flex-direction: column-reverse;
@@ -1704,6 +1741,9 @@
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2"/><circle cx="12" cy="18" r="0.8" fill="currentColor"/></svg>
               </button>
             </div>
+            <button id="previewFullscreenBtn" type="button" onclick="toggleElementFullscreen('iframeWrapper')" data-tip="全屏体验" class="hidden sm:inline-flex icon-btn !w-7 !h-7 !rounded-lg">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 00-2 2v3m13-5h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3m13 5h3a2 2 0 002-2v-3"/></svg>
+            </button>
 
             <select id="versionSelect" onchange="onSelectVersion(this.value)" data-tip="历史版本" class="hidden h-7 leading-normal py-0.5 text-xs font-mono-tech rounded-xl px-1.5 sm:px-2 focus:outline-none max-w-[84px] sm:max-w-[168px] truncate whitespace-nowrap" style="background:rgba(255,255,255,0.78); color:var(--ink);">
             </select>
@@ -2279,6 +2319,10 @@
           </button>
           <span id="playModalRoomBadge" class="hidden px-2 py-1 text-[11px] font-mono-tech font-medium rounded-lg border whitespace-nowrap shrink-0" style="background:rgba(66,99,72,0.12); border-color:rgba(66,99,72,0.32); color:#2D5A34;">联机中</span>
           <button id="playModalRemixBtn" onclick="remixCurrentModalItem()" class="px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink);"><span class="sm:hidden">改编</span><span class="hidden sm:inline">基于此作品改编</span></button>
+          <button id="playModalFullscreenBtn" type="button" onclick="toggleElementFullscreen('marketPlayStage')" data-tip="全屏体验" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 00-2 2v3m13-5h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3m13 5h3a2 2 0 002-2v-3"/></svg>
+            <span>全屏</span>
+          </button>
           <a id="playModalOpenTab" href="#" target="_blank" data-tip="独立打开并安装为手机 / 桌面独立 App" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1 transition whitespace-nowrap shrink-0" style="border-color:rgba(140,59,43,0.34); color:var(--terracotta);">
             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.2"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 7v6m0 0l-2.5-2.5M12 13l2.5-2.5M9.5 17.5h5"/></svg>
             <span>安装应用</span>
@@ -2290,7 +2334,7 @@
       <!-- 可滚动主体：上方直接互动试玩 + 可展开全服排行榜 + 作品下方完整评论区 -->
       <div id="marketPlayScrollBody" class="flex-1 overflow-y-auto scroll-thin" style="background:var(--canvas-bg);">
         <div class="p-3 sm:p-4">
-          <div class="w-full h-[58vh] min-h-[380px] max-h-[580px] rounded-xl border overflow-hidden shadow-sm" style="background:#FFFFFF; border-color:var(--hairline);">
+          <div id="marketPlayStage" class="relative w-full h-[58vh] min-h-[380px] max-h-[580px] rounded-xl border overflow-hidden shadow-sm" style="background:#FFFFFF; border-color:var(--hairline);">
             <iframe id="marketPlayFrame" title="作品游玩与使用" sandbox="allow-scripts allow-forms allow-modals allow-popups" class="w-full h-full border-0 bg-white"></iframe>
           </div>
           <!-- 作品专属云端全服排行榜抽屉（点击顶部「排行榜」原地展开） -->
@@ -4741,7 +4785,7 @@
                         <span class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-semibold text-white overflow-hidden shrink-0" style="background:${authorAvatarBg};">${authorAvatarInner}</span>
                         <span class="truncate font-medium" style="color:var(--ink-secondary);">${escapeHtml(item.author_name)}</span>
                       </button>
-                      ${item.visited_at ? `<span class="shrink-0 ml-2">看过 ${escapeHtml(item.visited_at.slice(5, 16).replace("T", " "))}</span>` : ""}
+                      ${item.visited_at ? `<span class="shrink-0 ml-2">看过 ${escapeHtml(formatShortTime(item.visited_at))}</span>` : ""}
                     </div>
                   </div>
                   <div class="pt-2.5 border-t ${item.is_mine && marketTab === "mine" ? "flex flex-col sm:flex-row sm:items-center justify-between gap-2" : "flex items-center justify-between gap-1.5"}" style="border-color:var(--hairline);">
@@ -5107,6 +5151,7 @@
     });
 
     function closeMarketPlayModal() {
+      exitAnyFullscreen();
       closeActiveGameProxyWs();
       document.getElementById("marketPlayModal").classList.add("hidden");
       document.getElementById("playModalLeaderboardPanel")?.classList.add("hidden");
@@ -5119,10 +5164,87 @@
     // =========================================================
     // 市场作品评论区与互动（发表 / 楼中楼回复 / 评论点赞 / 排序 / 删除）
     // =========================================================
-    function formatShortTime(isoStr) {
-      if (!isoStr) return "";
-      return String(isoStr).slice(5, 16).replace("T", " ");
+    function _parseIsoDate(isoStr) {
+      if (!isoStr) return null;
+      let raw = String(isoStr).trim();
+      if (!raw) return null;
+      // 若后端返回不带时区偏移的 ISO 时间（默认 UTC），显式补 Z 以正确转成浏览器本地时区（如北京时间 UTC+8）
+      if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(raw) && !/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+        raw = raw.replace(" ", "T") + "Z";
+      }
+      const d = new Date(raw);
+      return Number.isNaN(d.getTime()) ? null : d;
     }
+
+    function formatShortTime(isoStr) {
+      const d = _parseIsoDate(isoStr);
+      if (!d) return isoStr ? String(isoStr).slice(5, 16).replace("T", " ") : "";
+      const p2 = n => String(n).padStart(2, "0");
+      return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+    }
+
+    function formatLocalDate(isoStr) {
+      const d = _parseIsoDate(isoStr);
+      if (!d) return isoStr ? String(isoStr).slice(0, 10) : "";
+      const p2 = n => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    }
+
+    let activePseudoFsEl = null;
+    let activeFsExitBtn = null;
+
+    function exitAnyFullscreen() {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      if (activePseudoFsEl) {
+        activePseudoFsEl.classList.remove("delphi-pseudo-fs");
+        activePseudoFsEl = null;
+      }
+      if (activeFsExitBtn) {
+        activeFsExitBtn.remove();
+        activeFsExitBtn = null;
+      }
+    }
+
+    function _mountFsExitBtn(container) {
+      if (activeFsExitBtn) activeFsExitBtn.remove();
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "delphi-fs-exit-btn";
+      btn.innerHTML = `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg><span>退出全屏</span>`;
+      btn.onclick = () => exitAnyFullscreen();
+      (container || document.body).appendChild(btn);
+      activeFsExitBtn = btn;
+    }
+
+    async function toggleElementFullscreen(elId) {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      if (document.fullscreenElement === el || activePseudoFsEl === el) {
+        exitAnyFullscreen();
+        return;
+      }
+      exitAnyFullscreen();
+      if (typeof el.requestFullscreen === "function") {
+        try {
+          await el.requestFullscreen();
+          _mountFsExitBtn(el);
+          return;
+        } catch {}
+      }
+      // iOS Safari / 移动端兜底：CSS 全视口铺满模式
+      el.classList.add("delphi-pseudo-fs");
+      activePseudoFsEl = el;
+      _mountFsExitBtn(document.body);
+    }
+
+    document.addEventListener("fullscreenchange", () => {
+      if (!document.fullscreenElement && !activePseudoFsEl && activeFsExitBtn) {
+        activeFsExitBtn.remove();
+        activeFsExitBtn = null;
+      }
+    });
 
     function syncCommentSortStyle() {
       document.querySelectorAll(".comment-sort-btn").forEach(btn => {
@@ -5655,7 +5777,7 @@
                       <span class="text-xs font-semibold truncate" style="color:var(--ink);">${escapeHtml(u.display_name)}</span>
                       ${statusBadges}
                     </div>
-                    <div class="text-[11px] font-mono-tech truncate mt-0.5" style="color:var(--ink-muted);">${escapeHtml(u.email)} · ${u.project_count || 0} 个项目 · ${u.active_sessions || 0} 活跃会话 · 注册于 ${escapeHtml((u.created_at || "").slice(0, 10))}</div>
+                    <div class="text-[11px] font-mono-tech truncate mt-0.5" style="color:var(--ink-muted);">${escapeHtml(u.email)} · ${u.project_count || 0} 个项目 · ${u.active_sessions || 0} 活跃会话 · 注册于 ${escapeHtml(formatLocalDate(u.created_at))}</div>
                   </div>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -6910,7 +7032,8 @@
     });
     window.addEventListener("keydown", e => {
       if (e.key === "Escape") {
-        if (!document.getElementById("authView").classList.contains("hidden")) closeAuthView();
+        if (document.fullscreenElement || activePseudoFsEl) exitAnyFullscreen();
+        else if (!document.getElementById("authView").classList.contains("hidden")) closeAuthView();
         else if (!document.getElementById("guideOverlay").classList.contains("hidden")) endGuidedTour();
         else if (!document.getElementById("marketPlayModal").classList.contains("hidden")) closeMarketPlayModal();
         else if (!document.getElementById("deployModal").classList.contains("hidden")) closeDeployModal();
@@ -7544,7 +7667,11 @@
       const content = activeFilePath === "index.html" ? currentCode : activeFileContent;
       if (!content) {
         if (info) info.textContent = "0 行";
-        pre.innerHTML = `<div class="pythia-hand text-sm py-8 px-3" style="color:var(--ink-muted);">神谕尚未颁下</div>`;
+        pre.innerHTML = `
+          <div class="py-12 px-6 flex flex-col items-start gap-2">
+            <div class="pythia-hand text-base" style="color:var(--ink-secondary);">神谕尚未颁下</div>
+            <div class="text-xs leading-relaxed" style="color:var(--ink-muted);">作品尚未织就——在左侧向皮提亚道出想法，待灵感落成后，完整卷轴将在此显现。</div>
+          </div>`;
         return;
       }
       const lines = content.replace(/\r\n/g, "\n").split("\n");
@@ -7585,16 +7712,46 @@
     // =========================================================
     // SSE 流式对话（单层通透 Pythia 体验 + 居中手写体神谕状态）
     // =========================================================
+    let lastInterruptedPrompt = null;
+
+    function _isShortContinuePrompt(text) {
+      const s = String(text || "").trim();
+      return s.length <= 16 && /^(继续|接着|接着做|继续生成|继续完成|重试|重新生成|再来|continue|retry|go on)[\s!！。.~～]*$/i.test(s);
+    }
+
+    async function retryLastInterruptedPrompt() {
+      if (isStreaming || !lastInterruptedPrompt || !currentProjectId) return;
+      if (lastInterruptedPrompt.projectId && lastInterruptedPrompt.projectId !== currentProjectId) return;
+      const saved = lastInterruptedPrompt;
+      autoFixAttempts = 0;
+      hideErrorBanner();
+      await runAgentStream(
+        `/api/projects/${currentProjectId}/chat`,
+        { message: saved.message, mode: saved.mode || currentMode },
+        saved.message
+      );
+    }
+
     async function sendMessage() {
       if (isStreaming) return;
       const input = document.getElementById("promptInput");
-      const text = input.value.trim();
+      let text = input.value.trim();
       if (!text) { showToast("请先输入你想让 Pythia 修改或添加的内容"); input.focus(); return; }
       if (!currentProjectId) await startBlankWorkspace();
       input.value = "";
       autoFixAttempts = 0;
       hideErrorBanner();
-      await runAgentStream(`/api/projects/${currentProjectId}/chat`, { message: text, mode: currentMode }, text);
+      // 若上一轮因断网/异常中断且用户只输入了「继续」「重试」，自动补回上一轮完整原始需求，杜绝上下文丢失与跑偏
+      let sendText = text;
+      if (
+        lastInterruptedPrompt &&
+        lastInterruptedPrompt.projectId === currentProjectId &&
+        _isShortContinuePrompt(text) &&
+        lastInterruptedPrompt.message
+      ) {
+        sendText = lastInterruptedPrompt.message;
+      }
+      await runAgentStream(`/api/projects/${currentProjectId}/chat`, { message: sendText, mode: currentMode }, text);
     }
 
     async function triggerRuntimeFix() {
@@ -7682,6 +7839,8 @@
       }
 
       let codeUpdated = false;
+      let streamDone = false;
+      let streamFailed = false;
       try {
         const resp = await fetch(url, {
           method: "POST",
@@ -7784,6 +7943,8 @@
               replyEl.innerHTML = `<span style="color:var(--cinnabar);">${escapeHtml(evt.message)}</span>`;
               statusEl.textContent = "出错了";
             } else if (evt.type === "done") {
+              streamDone = true;
+              lastInterruptedPrompt = null;
               if (activityResetTimer) { clearTimeout(activityResetTimer); activityResetTimer = null; }
               activityEl.classList.add("hidden");
               if (evt.reply) replyEl.innerHTML = renderMarkdownSafe(evt.reply);
@@ -7795,6 +7956,7 @@
           }
         }
       } catch (err) {
+        streamFailed = true;
         activityEl.classList.add("hidden");
         const isQuotaErr = err && err.status === 429 && /API Key|模型配置|免费体验/.test(String(err.message || ""));
         if (isQuotaErr) {
@@ -7805,7 +7967,15 @@
             </div>
           `;
         } else {
-          replyEl.innerHTML = `<span style="color:var(--cinnabar);">请求异常：${escapeHtml(err.message)}</span>`;
+          if (payload && payload.message && !url.endsWith("/fix-runtime")) {
+            lastInterruptedPrompt = { projectId: currentProjectId, message: payload.message, mode: payload.mode || currentMode };
+          }
+          replyEl.innerHTML = `
+            <div class="space-y-2">
+              <div style="color:var(--cinnabar);">连接中断：${escapeHtml(err.message)}</div>
+              ${lastInterruptedPrompt ? `<button type="button" onclick="retryLastInterruptedPrompt()" class="px-3 py-1 text-xs font-medium rounded-lg border transition hover:opacity-85" style="background:var(--canvas-bg); border-color:var(--hairline-strong); color:var(--terracotta);">重新发送原需求</button>` : ""}
+            </div>
+          `;
         }
         statusEl.textContent = "";
       } finally {
@@ -7813,36 +7983,46 @@
         sendBtn.disabled = false;
         onIcarusStreamEnd(codeUpdated);
         checkHealth();
-        if (codeUpdated) {
-          const resp = await fetch(`/api/projects/${currentProjectId}`);
-          if (resp.ok) {
-            const data = await resp.json();
-            if (typeof data.preview_token === "string") {
-              currentPreviewToken = data.preview_token;
+        if (codeUpdated || (streamFailed && currentProjectId) || (!streamDone && currentProjectId)) {
+          try {
+            const resp = await fetch(`/api/projects/${currentProjectId}`);
+            if (resp.ok) {
+              const data = await resp.json();
+              const prevVer = (currentMeta && currentMeta.current_version) || 0;
+              const newVer = (data.meta && data.meta.current_version) || 0;
+              if (codeUpdated || newVer > prevVer) {
+                if (typeof data.preview_token === "string") {
+                  currentPreviewToken = data.preview_token;
+                }
+                currentMeta = data.meta;
+                currentCode = data.code || "";
+                document.getElementById("headerTitle").textContent = currentMeta.title || "未命名项目";
+                const curV = currentMeta.current_version || 0;
+                if (curV > 0) {
+                  const vBadge = document.getElementById("versionBadge");
+                  const vSelect = document.getElementById("versionSelect");
+                  vBadge.textContent = `v${curV}`;
+                  vBadge.classList.remove("hidden");
+                  vSelect.innerHTML = (currentMeta.versions || []).slice().reverse().map(v => {
+                    const shortSum = String(v.summary || "").trim();
+                    const label = shortSum.length > 14 ? shortSum.slice(0, 14) + "…" : shortSum;
+                    return `<option value="${v.version}" ${v.version === curV ? "selected" : ""}>v${v.version} · ${escapeHtml(label)}</option>`;
+                  }).join("");
+                  vSelect.classList.remove("hidden");
+                }
+                activeFileContent = activeFilePath === "index.html" ? currentCode : activeFileContent;
+                currentMessagesList = data.messages || currentMessagesList;
+                if (streamFailed && newVer > prevVer) {
+                  lastInterruptedPrompt = null;
+                  renderMessages(currentMessagesList);
+                }
+                updateContextRingVisual();
+                refreshProjectFiles();
+                refreshPreview();
+                await loadProjects();
+              }
             }
-            currentMeta = data.meta;
-            currentCode = data.code || "";
-            document.getElementById("headerTitle").textContent = currentMeta.title || "未命名项目";
-            const curV = currentMeta.current_version || 0;
-            if (curV > 0) {
-              const vBadge = document.getElementById("versionBadge");
-              const vSelect = document.getElementById("versionSelect");
-              vBadge.textContent = `v${curV}`;
-              vBadge.classList.remove("hidden");
-              vSelect.innerHTML = (currentMeta.versions || []).slice().reverse().map(v => {
-                const shortSum = String(v.summary || "").trim();
-                const label = shortSum.length > 14 ? shortSum.slice(0, 14) + "…" : shortSum;
-                return `<option value="${v.version}" ${v.version === curV ? "selected" : ""}>v${v.version} · ${escapeHtml(label)}</option>`;
-              }).join("");
-              vSelect.classList.remove("hidden");
-            }
-            activeFileContent = activeFilePath === "index.html" ? currentCode : activeFileContent;
-            currentMessagesList = data.messages || currentMessagesList;
-            updateContextRingVisual();
-            refreshProjectFiles();
-            refreshPreview();
-          }
-          await loadProjects();
+          } catch {}
         }
       }
     }
@@ -8172,7 +8352,7 @@
                   <span class="text-base font-semibold truncate" style="color:var(--ink);">${escapeHtml(prof.display_name)}</span>
                   ${prof.is_seed ? `<span class="px-1.5 py-0.5 rounded text-[10px]" style="background:rgba(163,122,45,0.16); color:var(--gold);">官方典藏</span>` : ""}
                 </div>
-                <div class="text-xs mt-0.5" style="color:var(--ink-muted);">${works.length} 件公开作品${prof.created_at ? ` · 加入于 ${escapeHtml(prof.created_at.slice(0, 10))}` : ""}</div>
+                <div class="text-xs mt-0.5" style="color:var(--ink-muted);">${works.length} 件公开作品${prof.created_at ? ` · 加入于 ${escapeHtml(formatLocalDate(prof.created_at))}` : ""}</div>
               </div>
             </div>
             ${prof.can_dm ? `<button type="button" data-uid="${escapeHtml(prof.id)}" onclick="closeCreatorProfileModal(); openDmModal(this.dataset.uid)" class="px-3.5 py-1.5 text-xs font-medium rounded-xl transition hover:brightness-110 shrink-0" style="background:var(--terracotta); color:#FFFDF9;">发私信</button>` : ""}

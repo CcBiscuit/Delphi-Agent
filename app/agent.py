@@ -450,18 +450,37 @@ class CodingAgent:
             )
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
 
-        # 仅原样保留最近 HISTORY_WINDOW(10) 条自然语言历史，更早对话由上方摘要承接
+        # 仅原样保留最近 HISTORY_WINDOW(10) 条自然语言历史，更早对话由上方摘要承接；
+        # 若上一次请求因网络中断未能生成助手回复，历史末尾可能遗留一条悬空的 user 消息，
+        # 这里必须合并连续同角色消息，避免部分大模型网关丢弃前一条 user 需求或错把「继续」当成全新无上下文请求！
         history = self.workspace_mgr.get_messages(project_id)[-HISTORY_WINDOW:]
+        merged_history: list[dict[str, str]] = []
         for item in history:
             role = item.get("role")
-            content = item.get("content", "")
+            content = str(item.get("content") or "").strip()
             if role in {"user", "assistant"} and content:
-                messages.append({"role": role, "content": content})
+                if merged_history and merged_history[-1]["role"] == role:
+                    merged_history[-1]["content"] = f"{merged_history[-1]['content']}\n\n{content}"
+                else:
+                    merged_history.append({"role": role, "content": content})
 
-        if is_runtime_fix:
-            messages.append({"role": "user", "content": build_runtime_fix_prompt(user_message)})
+        next_user_content = build_runtime_fix_prompt(user_message) if is_runtime_fix else str(user_message or "").strip()
+        if merged_history and merged_history[-1]["role"] == "user" and not is_runtime_fix:
+            prev_req = merged_history[-1]["content"]
+            # 若用户发送的是短续传指令（如「继续」「接着做」「重试」），将其与上一次中断的完整需求合为单条清晰指令
+            short_continue = len(next_user_content) <= 16 and bool(
+                re.search(r"^(继续|接着|接着做|继续生成|继续完成|重试|重新生成|再来|continue|retry|go on)[\s!！。.~～]*$", next_user_content, re.IGNORECASE)
+            )
+            if short_continue:
+                merged_history[-1]["content"] = (
+                    f"{prev_req}\n\n（上一次请求因网络中断未能完成，用户回复「{next_user_content}」，请严格按以上原始需求继续实现，不要偏题或编造其他作品。）"
+                )
+            else:
+                merged_history[-1]["content"] = f"{prev_req}\n\n（补充说明：{next_user_content}）"
+            messages.extend(merged_history)
         else:
-            messages.append({"role": "user", "content": user_message})
+            messages.extend(merged_history)
+            messages.append({"role": "user", "content": next_user_content})
         return messages
 
     def _execute_tool(
@@ -584,6 +603,8 @@ class CodingAgent:
         steps_log: list[dict[str, Any]] = []
         any_tool_called = False
         final_reply = ""
+        saved_assistant = False
+        code_written_version = 0
         client = self._create_client(llm_config)
 
         try:
@@ -780,6 +801,7 @@ class CodingAgent:
                         )
 
                         if code_event is not None:
+                            code_written_version = int(code_event.get("version") or code_written_version)
                             yield code_event
 
                         messages.append(
@@ -814,6 +836,7 @@ class CodingAgent:
                             "ok": True,
                             "summary": f"已保存为 v{res['version']}",
                         }
+                        code_written_version = int(res.get("version") or code_written_version)
                         yield {
                             "type": "code_updated",
                             "version": res["version"],
@@ -851,9 +874,24 @@ class CodingAgent:
             error_msg = f"调用大模型或执行工具时出错：{exc}"
             yield {"type": "error", "message": error_msg}
             return
+        finally:
+            # 兜底持久化：即使浏览器断网/刷新/总结轮异常中断，只要本轮已成功生成作品代码，
+            # 仍把皮提亚的操作轨迹与完成说明落盘，避免重新打开项目时右侧有成品、左侧对话却空白！
+            if not saved_assistant and code_written_version > 0:
+                fallback_msg = (
+                    f"已为你生成并保存作品（v{code_written_version}），可在右侧直接体验。"
+                    "（上次连接在收尾阶段意外中断，如有需要可直接继续提出修改意见。）"
+                )
+                try:
+                    self.workspace_mgr.append_message(project_id, "assistant", fallback_msg, steps=steps_log)
+                    saved_assistant = True
+                except Exception:
+                    pass
 
         current_meta = self.workspace_mgr.get_meta(project_id)
-        self.workspace_mgr.append_message(project_id, "assistant", final_reply, steps=steps_log)
+        if not saved_assistant:
+            self.workspace_mgr.append_message(project_id, "assistant", final_reply, steps=steps_log)
+            saved_assistant = True
         yield {
             "type": "done",
             "reply": final_reply,

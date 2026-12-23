@@ -896,7 +896,13 @@ def run_all_tests() -> None:
             assert app_main._extract_client_ip("198.51.100.9", {"x-forwarded-for": "1.2.3.4"}) == "198.51.100.9"
             assert app_main._extract_client_ip("172.18.0.2", {"x-real-ip": "203.0.113.8", "x-forwarded-for": "1.2.3.4, 203.0.113.8"}) == "203.0.113.8"
             assert app_main._extract_client_ip("172.18.0.2", {"x-forwarded-for": "1.2.3.4, 203.0.113.9"}) == "203.0.113.9"
-            print("[PASS] 22. 内置双人联机五子棋、新窗口全服榜浮钮、静态资源强缓存与反代 XFF 防伪造通过")
+            # 22b) 断网重连「继续」合并历史原需求（防止连续 user 丢上下文或跑偏生成示例游戏）
+            pid_rec = app_main.workspace_mgr.create_project(title="未命名项目", mode="game")["id"]
+            app_main.workspace_mgr.append_message(pid_rec, "user", "帮我做一个折纸小鸟对对碰双人消除游戏")
+            merged_msgs = app_main.coding_agent._build_history_messages(pid_rec, "继续", "game", False)
+            user_msgs = [m for m in merged_msgs if m["role"] == "user"]
+            assert len(user_msgs) == 1 and "折纸小鸟对对碰" in user_msgs[0]["content"] and "继续" in user_msgs[0]["content"]
+            print("[PASS] 22. 内置双人联机五子棋、新窗口全服榜浮钮、静态资源强缓存、XFF 防伪造与断网续传恢复通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
