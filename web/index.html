@@ -355,44 +355,107 @@
 
     @media (max-width: 767px) {
       .market-tabs-bar {
-        flex-direction: column-reverse;
-        align-items: stretch;
-        gap: 8px;
-        padding: 0;
+        flex-direction: row !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 8px !important;
+        padding: 0 2px 10px !important;
       }
       .market-tabs-group {
-        flex-wrap: nowrap !important;
-        overflow-x: auto !important;
-        -webkit-overflow-scrolling: touch;
-        scrollbar-width: none;
-        gap: 5px;
-        padding-bottom: 1px;
+        display: none !important;
       }
-      .market-tabs-group::-webkit-scrollbar {
-        display: none;
+      .market-sheet {
+        padding: 14px !important;
+        border-radius: 16px !important;
       }
-      .market-tab-btn {
-        white-space: nowrap;
-        flex-shrink: 0;
-        padding: 8px 12px 9px;
-        font-size: 12px;
-        gap: 5px;
+      #marketView > div {
+        padding-bottom: calc(86px + env(safe-area-inset-bottom, 0px)) !important;
       }
+      #marketMobileTabBar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 32;
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        align-items: center;
+        padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px));
+        background: rgba(250, 248, 243, 0.92);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border-top: 1px solid rgba(38, 31, 24, 0.10);
+        box-shadow: 0 -6px 22px rgba(38, 31, 24, 0.06);
+      }
+      body.theme-dark #marketMobileTabBar {
+        background: rgba(22, 19, 16, 0.94);
+        border-top-color: rgba(232, 206, 152, 0.14);
+        box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.44);
+      }
+      .market-mobile-tab-btn {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding: 4px 2px;
+        border-radius: 12px;
+        color: var(--ink-muted);
+        font-size: 11px;
+        line-height: 1.15;
+        font-weight: 500;
+        user-select: none;
+      }
+      .market-mobile-tab-btn .mmt-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 34px;
+        height: 24px;
+        border-radius: 999px;
+        transition: background-color 0.18s ease, transform 0.18s ease;
+      }
+      .market-mobile-tab-btn.is-active {
+        color: var(--terracotta);
+        font-weight: 600;
+      }
+      .market-mobile-tab-btn.is-active .mmt-icon {
+        background: rgba(140, 59, 43, 0.11);
+      }
+      body.theme-dark .market-mobile-tab-btn.is-active {
+        color: #E28268;
+      }
+      body.theme-dark .market-mobile-tab-btn.is-active .mmt-icon {
+        background: rgba(226, 130, 104, 0.16);
+      }
+
+      /* 设置页移动端同步升级为原生吸底 Tab Bar（零横向滚动） */
       #settingsNavPanel {
+        position: fixed !important;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 45;
         display: flex !important;
         flex-direction: row !important;
         flex-wrap: nowrap !important;
-        align-items: center;
-        gap: 6px;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-        scrollbar-width: none;
-        padding-bottom: 2px;
+        align-items: stretch;
+        justify-content: space-around;
+        gap: 2px;
+        overflow: visible !important;
+        padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+        background: rgba(250, 248, 243, 0.94);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border-top: 1px solid rgba(38, 31, 24, 0.10);
+        box-shadow: 0 -6px 22px rgba(38, 31, 24, 0.06);
       }
-      #settingsNavPanel::-webkit-scrollbar {
-        display: none;
+      body.theme-dark #settingsNavPanel {
+        background: rgba(22, 19, 16, 0.95);
+        border-top-color: rgba(232, 206, 152, 0.14);
+        box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.44);
       }
-      #settingsNavPanel > div {
+      #settingsNavPanel > div:not(.hidden) {
         display: contents;
       }
       #settingsNavPanel .settings-nav-section-label {
@@ -402,11 +465,20 @@
         display: contents;
       }
       #settingsNavPanel .settings-nav-btn {
+        flex: 1 1 0;
+        min-width: 0;
         width: auto !important;
-        flex-shrink: 0;
-        white-space: nowrap;
-        padding: 7px 11px;
-        gap: 6px;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding: 5px 2px;
+        font-size: 11px;
+        line-height: 1.15;
+        border-radius: 12px;
+      }
+      #settingsViewContentWrap {
+        padding-bottom: calc(86px + env(safe-area-inset-bottom, 0px)) !important;
       }
     }
 
@@ -2167,7 +2239,11 @@
               <button data-mtab="likes" onclick="switchMarketTab('likes')" class="market-tab-btn">我的点赞</button>
               <button data-mtab="history" onclick="switchMarketTab('history')" class="market-tab-btn">浏览足迹</button>
             </div>
-            <div class="flex items-center gap-1 p-0.5 md:mb-2 rounded-lg border self-start md:self-auto shrink-0" style="background:var(--surface-soft); border-color:var(--hairline);">
+            <div class="md:hidden inline-flex items-center gap-1.5 text-sm font-semibold min-w-0" style="color:var(--ink);">
+              <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:var(--terracotta);"></span>
+              <span id="marketMobileTabLabel" class="truncate">推荐发现</span>
+            </div>
+            <div class="flex items-center gap-1 p-0.5 md:mb-2 rounded-lg border shrink-0" style="background:var(--surface-soft); border-color:var(--hairline);">
               <button data-mcat="all" onclick="switchMarketCategory('all')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition whitespace-nowrap">全部</button>
               <button data-mcat="game" onclick="switchMarketCategory('game')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition whitespace-nowrap">小游戏</button>
               <button data-mcat="app" onclick="switchMarketCategory('app')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition whitespace-nowrap">轻量 App</button>
@@ -2181,6 +2257,40 @@
           </div>
         </div>
       </div>
+
+      <!-- 移动端方案 C：作品市场原生吸底毛玻璃 Tab Bar（仅在 < 768px 且处于市场视图时显示） -->
+      <nav id="marketMobileTabBar" aria-label="作品市场导航" class="md:hidden">
+        <button type="button" data-mtab="recommend" onclick="switchMarketTab('recommend')" class="market-mobile-tab-btn is-active">
+          <span class="mmt-icon">
+            <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><polygon points="10.2 10.2 15.8 8.2 13.8 13.8 8.2 15.8" fill="currentColor" fill-opacity="0.18"/></svg>
+          </span>
+          <span>发现</span>
+        </button>
+        <button type="button" data-mtab="mine" onclick="switchMarketTab('mine')" class="market-mobile-tab-btn">
+          <span class="mmt-icon">
+            <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15.5V6m0 0l-3.8 3.8M12 6l3.8 3.8M5 18.5h14"/></svg>
+          </span>
+          <span>发布</span>
+        </button>
+        <button type="button" data-mtab="favorites" onclick="switchMarketTab('favorites')" class="market-mobile-tab-btn">
+          <span class="mmt-icon">
+            <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5l2.3 4.7 5.2.8-3.8 3.6.9 5.2L12 16.3l-4.6 2.5.9-5.2-3.8-3.6 5.2-.8L12 4.5z"/></svg>
+          </span>
+          <span>收藏</span>
+        </button>
+        <button type="button" data-mtab="likes" onclick="switchMarketTab('likes')" class="market-mobile-tab-btn">
+          <span class="mmt-icon">
+            <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 20s-7-4.4-8.8-8.8A5 5 0 0112 7.8a5 5 0 018.8 3.4C19 15.6 12 20 12 20z"/></svg>
+          </span>
+          <span>点赞</span>
+        </button>
+        <button type="button" data-mtab="history" onclick="switchMarketTab('history')" class="market-mobile-tab-btn">
+          <span class="mmt-icon">
+            <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path stroke-linecap="round" d="M12 7.5V12l3 2"/></svg>
+          </span>
+          <span>足迹</span>
+        </button>
+      </nav>
     </main>
     </div> <!-- /#canvasFrame -->
   </div>
@@ -2213,11 +2323,11 @@
           <div class="settings-nav-group space-y-0.5">
             <button data-stab="workspace" onclick="switchSettingsTab('workspace')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
               <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
-              <span>工作区管理</span>
+              <span class="hidden md:inline">工作区管理</span><span class="md:hidden">工作区</span>
             </button>
             <button id="settingsNavModelBtn" data-stab="model" onclick="switchSettingsTab('model')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
               <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
-              <span>模型配置</span>
+              <span class="hidden md:inline">模型配置</span><span class="md:hidden">模型</span>
             </button>
           </div>
         </div>
@@ -2227,7 +2337,7 @@
           <div class="settings-nav-group space-y-0.5">
             <button data-stab="account" onclick="switchSettingsTab('account')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
               <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path stroke-linecap="round" d="M4 20a8 8 0 0116 0"/></svg>
-              <span>你的账户</span>
+              <span class="hidden md:inline">你的账户</span><span class="md:hidden">账户</span>
             </button>
             <button data-stab="usage" onclick="switchSettingsTab('usage')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
               <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19h16M7 15v-4M12 15V7M17 15v-6"/></svg>
@@ -2251,14 +2361,14 @@
           <div class="settings-nav-group space-y-0.5">
             <button id="settingsNavAdminBtn" data-stab="admin" onclick="switchSettingsTab('admin')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
               <svg class="w-4 h-4 opacity-85 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M9.5 12l1.8 1.8L15 10"/></svg>
-              <span>管理后台</span>
+              <span class="hidden md:inline">管理后台</span><span class="md:hidden">后台</span>
             </button>
           </div>
         </div>
       </nav>
     </aside>
 
-    <div class="flex-1 min-h-0 md:my-2.5 md:mr-2.5 md:rounded-[20px] md:border overflow-y-auto scroll-thin px-4 py-5 sm:px-8 md:px-14 md:py-10" style="background:var(--canvas-bg); border-color:rgba(112,94,70,0.18); box-shadow:0 1px 2px rgba(38,31,24,0.05), 0 10px 28px -6px rgba(38,31,24,0.10), -5px 0 20px -6px rgba(38,31,24,0.08);">
+    <div id="settingsViewContentWrap" class="flex-1 min-h-0 md:my-2.5 md:mr-2.5 md:rounded-[20px] md:border overflow-y-auto scroll-thin px-4 py-5 sm:px-8 md:px-14 md:py-10" style="background:var(--canvas-bg); border-color:rgba(112,94,70,0.18); box-shadow:0 1px 2px rgba(38,31,24,0.05), 0 10px 28px -6px rgba(38,31,24,0.10), -5px 0 20px -6px rgba(38,31,24,0.08);">
       <div id="settingsContent" class="max-w-2xl mx-auto"></div>
     </div>
   </div>
@@ -4702,13 +4812,23 @@
       loadMarketItems(0);
     }
 
+    const MARKET_TAB_LABELS = {
+      recommend: "推荐发现",
+      mine: "我的发布",
+      favorites: "我的收藏",
+      likes: "我的点赞",
+      history: "浏览足迹",
+    };
+
     function syncMarketControlsStyle() {
       const shell = document.getElementById("marketFolderShell");
       if (shell) shell.dataset.mtab = marketTab;
-      document.querySelectorAll(".market-tab-btn").forEach(btn => {
+      document.querySelectorAll(".market-tab-btn, .market-mobile-tab-btn").forEach(btn => {
         const on = btn.dataset.mtab === marketTab;
         btn.classList.toggle("is-active", on);
       });
+      const mobileLabel = document.getElementById("marketMobileTabLabel");
+      if (mobileLabel) mobileLabel.textContent = MARKET_TAB_LABELS[marketTab] || "推荐发现";
       document.querySelectorAll(".market-cat-btn").forEach(btn => {
         const on = btn.dataset.mcat === marketCategory;
         btn.style.background = on ? "var(--surface)" : "transparent";
