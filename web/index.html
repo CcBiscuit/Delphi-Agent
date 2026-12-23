@@ -9039,6 +9039,7 @@
       popups: [],
       spawnTimer: 0,
       goldCooldownCols: 0,
+      rainbowCooldownCols: 0,
       isNewRecord: false,
       myRank: null,
       submitting: false,
@@ -9135,6 +9136,7 @@
       icarus.popups = [];
       icarus.spawnTimer = 0.7;
       icarus.goldCooldownCols = 2;
+      icarus.rainbowCooldownCols = 3;
       icarus.isNewRecord = false;
       renderIcarusHud();
       if (autoStart) icarusFlap();
@@ -9419,27 +9421,32 @@
       };
       icarus.columns.push(col);
 
-      // 所有羽毛均在两根柱子之间的开放空域生成（绝不落在柱缝内）；金羽最稀有（6% + 至少间隔 5 柱），黑白羽概率完全相同（各 11%）
+      // 所有羽毛均在两根柱子之间的开放空域生成（绝不落在柱缝内）：
+      // 彩色羽毛 5%（最稀有，回满血）、金色羽毛 12%（无敌冲刺碎柱）、白羽 20%（缩小）+ 黑羽 20%（变大）= 40%
       if (icarus.goldCooldownCols > 0) icarus.goldCooldownCols -= 1;
+      if (icarus.rainbowCooldownCols > 0) icarus.rainbowCooldownCols -= 1;
       const colDist = Math.max(134, 178 - Math.min(40, icarus.score * 0.85));
       const openMidOffset = col.w + Math.max(46, Math.min(colDist - 54, colDist * (0.44 + Math.random() * 0.14)));
       const fx = col.x + openMidOffset;
       const gapMid = topH + gap / 2;
       const roll = Math.random();
       let kind = "";
-      if (icarus.dashTimer <= 0 && icarus.goldCooldownCols <= 0 && roll < 0.06) {
+      if (icarus.rainbowCooldownCols <= 0 && roll < 0.05) {
+        kind = "rainbow";
+        icarus.rainbowCooldownCols = 6;
+      } else if (icarus.dashTimer <= 0 && icarus.goldCooldownCols <= 0 && roll >= 0.05 && roll < 0.17) {
         kind = "gold";
-        icarus.goldCooldownCols = 5;
-      } else if (roll >= 0.06 && roll < 0.17) {
+        icarus.goldCooldownCols = 3;
+      } else if (roll >= 0.17 && roll < 0.37) {
         kind = "white";
-      } else if (roll >= 0.17 && roll < 0.28) {
+      } else if (roll >= 0.37 && roll < 0.57) {
         kind = "black";
       }
 
       if (kind) {
         let fy = gapMid;
-        if (kind === "gold") {
-          // 金羽毛故意放在偏高（靠近烈日）或偏低（贴近迷宫地面）的刁钻高收益位置，仍严格留在安全可触及范围内
+        if (kind === "rainbow" || kind === "gold") {
+          // 彩羽与金羽放在偏高（近烈日）或偏低（贴地面）的刁钻高收益位置，仍严格在可够到的安全范围内
           const preferHigh = gapMid > playable * 0.48 ? true : (gapMid < playable * 0.38 ? false : Math.random() < 0.55);
           fy = preferHigh
             ? (26 + Math.random() * 17)
@@ -9626,7 +9633,21 @@
           f.phase += dt * 5;
           if (!f.taken && Math.hypot(f.x - birdX, f.y - icarus.y) < pickupDist) {
             f.taken = true;
-            if (f.kind === "gold") {
+            if (f.kind === "rainbow") {
+              const wasFull = icarus.hp >= icarus.maxHp;
+              icarus.hp = icarus.maxHp;
+              if (wasFull) icarus.score += 3;
+              renderIcarusHud();
+              icarus.popups.push({
+                x: f.x,
+                y: Math.max(24, f.y - 10),
+                text: wasFull ? "彩羽祝福 +3" : "彩羽 · 满血恢复!",
+                color: "#E05A9F",
+                life: 1.05,
+              });
+              const rCols = ["#FF6B8B", "#FFD166", "#5CE1A6", "#66B2FF", "#B983FF"];
+              for (const rc of rCols) spawnIcarusParticles(f.x, f.y, 4, rc, 72);
+            } else if (f.kind === "gold") {
               icarus.dashTimer = icarus.dashTotal;
               icarus.invuln = Math.max(icarus.invuln, icarus.dashTotal + 0.55);
               icarus.vy = Math.max(-65, Math.min(65, icarus.vy * 0.35));
@@ -10028,7 +10049,7 @@
         drawGreekColumn(ctx, col.x, botY, col.w, floorY - botY, false, dark);
       }
 
-      // 4) 空域中飘浮的三色羽毛（金羽=无敌冲刺碎柱 / 白羽=缩小 / 黑羽=变大）
+      // 4) 空域中飘浮的四色羽毛（彩羽=回满血 / 金羽=无敌冲刺碎柱 / 白羽=缩小 / 黑羽=变大）
       for (const f of icarus.feathers) {
         const fy = f.y + Math.sin(f.phase) * 3.2;
         ctx.save();
@@ -10037,7 +10058,26 @@
         const pulse = 1 + Math.sin(f.phase * 1.4) * 0.08;
         ctx.scale(pulse, pulse);
 
-        if (f.kind === "gold") {
+        if (f.kind === "rainbow") {
+          const hueShift = (performance.now() * 0.14) % 360;
+          const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 14);
+          halo.addColorStop(0, `hsla(${hueShift}, 95%, 72%, 0.62)`);
+          halo.addColorStop(0.55, `hsla(${(hueShift + 120) % 360}, 90%, 68%, 0.28)`);
+          halo.addColorStop(1, "rgba(255,255,255,0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(0, 0, 14, 0, Math.PI * 2);
+          ctx.fill();
+
+          const rGrad = ctx.createLinearGradient(-8, 5, 9, -6);
+          rGrad.addColorStop(0, `hsl(${hueShift}, 92%, 64%)`);
+          rGrad.addColorStop(0.28, `hsl(${(hueShift + 75) % 360}, 92%, 64%)`);
+          rGrad.addColorStop(0.55, `hsl(${(hueShift + 165) % 360}, 88%, 60%)`);
+          rGrad.addColorStop(0.8, `hsl(${(hueShift + 245) % 360}, 90%, 68%)`);
+          rGrad.addColorStop(1, `hsl(${(hueShift + 320) % 360}, 92%, 68%)`);
+          ctx.fillStyle = rGrad;
+          ctx.strokeStyle = dark ? "#FFF6E5" : "#7A4870";
+        } else if (f.kind === "gold") {
           const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 12.5);
           halo.addColorStop(0, "rgba(250,210,92,0.58)");
           halo.addColorStop(1, "rgba(250,210,92,0)");
@@ -10087,7 +10127,7 @@
         ctx.stroke();
 
         // 修长羽轴与羽柄
-        ctx.strokeStyle = f.kind === "gold" ? "#FFF6CF" : (f.kind === "white" ? "#9BAEC6" : "#A96370");
+        ctx.strokeStyle = f.kind === "rainbow" ? "#FFFFFF" : (f.kind === "gold" ? "#FFF6CF" : (f.kind === "white" ? "#9BAEC6" : "#A96370"));
         ctx.lineWidth = 1.05;
         ctx.beginPath();
         ctx.moveTo(-9.5, 6.2);
