@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Delphi · 应愿而生</title>
   <link rel="icon" type="image/svg+xml" href="/assets/delphi-icon.svg?v=4" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#1E1915" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Delphi" />
+  <link rel="apple-touch-icon" href="/pwa/icon-192.png" />
   <!-- Hermes Agent 开源字体栈 + EB/Cormorant Garamond 古希腊斜体 + Great Vibes 字标 + 思源宋体中英混排 -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -3858,7 +3865,7 @@
       [
         {
           view: "keep",
-          ensureState: () => { if (document.getElementById("sidebar").classList.contains("w-0")) toggleSidebar(); },
+          requiresSidebar: true,
           selector: "#sidebarFooterZone",
           clickTarget: "#sidebarSettingsBtn",
           advanceOnClick: true,
@@ -3963,38 +3970,49 @@
           steps: ["点击任意模板的「填入需求」可继续修改，点「立即生成」直接开始"]
         }
       ],
-      // δʹ：2 步真实点击切「代码」再切回「预览」
+      // δʹ：2 步真实点击切「代码」再切回「预览」（移动端自动瞄准 #mobileWorkspaceTabs 的代码/预览标签）
       [
         {
           view: "workspace",
+          ensureState: () => { if (window.innerWidth < 768) setMobileWorkspacePane("chat"); },
           selector: "#guidePreviewControls",
           clickTarget: "#tabCodeBtn",
+          mobileSelector: "#mobileWorkspaceTabs",
+          mobileClickTarget: "#mobTabCode",
+          mobileClampTo: "#workspaceView",
           advanceOnClick: true,
-          skipAction: () => switchRightTab("code"),
+          skipAction: () => { if (window.innerWidth < 768) setMobileWorkspacePane("code"); else switchRightTab("code"); },
           clampTo: "#mainStage",
-          padLeft: 44, padRight: 24, padTop: 14, padBottom: 24,
+          padLeft: 16, padRight: 16, padTop: 10, padBottom: 14,
           numeral: "δʹ",
           title: "查看项目源码",
           steps: ["请点击金框闪烁的「代码」，随时查看项目文件结构与源码"]
         },
         {
           view: "keep",
-          ensureState: () => { if (currentView !== "workspace") setActiveView("workspace"); },
+          ensureState: () => {
+            if (currentView !== "workspace") setActiveView("workspace");
+            if (window.innerWidth < 768 && mobileWorkspacePane !== "code") setMobileWorkspacePane("code");
+          },
           selector: "#guidePreviewControls",
           clickTarget: "#tabPreviewBtn",
+          mobileSelector: "#mobileWorkspaceTabs",
+          mobileClickTarget: "#mobTabPreview",
+          mobileClampTo: "#workspaceView",
           advanceOnClick: true,
-          skipAction: () => switchRightTab("preview"),
+          skipAction: () => { if (window.innerWidth < 768) setMobileWorkspacePane("preview"); else switchRightTab("preview"); },
           clampTo: "#mainStage",
-          padLeft: 44, padRight: 24, padTop: 14, padBottom: 24,
+          padLeft: 16, padRight: 16, padTop: 10, padBottom: 14,
           numeral: "δʹ",
           title: "切回实时预览",
-          steps: ["点击金框闪烁的「预览」回到互动试玩，旁边还可一键切换手机屏幕尺寸"]
+          steps: ["点击金框闪烁的「预览」回到互动试玩，桌面端还可一键切换手机屏幕尺寸"]
         }
       ],
       // εʹ：工作台输入框与上下文圆环
       [
         {
           view: "workspace",
+          ensureState: () => { if (window.innerWidth < 768) setMobileWorkspacePane("chat"); },
           selector: "#guideWorkspaceInputBox",
           clickTarget: "#promptInput",
           allowTargetArea: true,
@@ -4020,11 +4038,11 @@
           padLeft: 28, padRight: 28, padTop: 14, padBottom: 24,
           numeral: "ζʹ",
           title: "发布与上架市场",
-          steps: ["点击金框标出的「发布」，即可生成分享链接或自动配封面一键上架 Delphi 市场"]
+          steps: ["点击金框标出的「发布」，即可生成分享链接、一键安装桌面 App 或上架 Delphi 市场"]
         },
         {
           view: "workspace",
-          ensureState: () => { if (document.getElementById("sidebar").classList.contains("w-0")) toggleSidebar(); },
+          requiresSidebar: true,
           selector: "#sidebarFooterZone",
           clickTarget: "#sidebarSettingsBtn",
           advanceOnClick: true,
@@ -6441,6 +6459,11 @@
       if (pulse) pulse.classList.add("hidden");
       guideRect = null;
       if (sandRafId !== null) { cancelAnimationFrame(sandRafId); sandRafId = null; }
+      // 移动端退出/结束引导时自动收起抽屉侧栏，避免停留在屏幕上遮挡主页
+      if (window.innerWidth < 768) {
+        const sb = document.getElementById("sidebar");
+        if (sb && !sb.classList.contains("w-0")) toggleSidebar();
+      }
     }
     function showGuideStop() {
       detachGuideClickListener();
@@ -6459,6 +6482,24 @@
           renderMessages([]);
         }
       }
+
+      // 统一管控侧栏显隐：不需要侧栏的步骤在移动端主动收起，避免遮挡「制作小游戏」等主画布按钮；
+      // 需要侧栏的步骤在展开后等足 260ms 过渡动画完成再量坐标，避免金框错位圈到 "Pyth"！
+      const sb = document.getElementById("sidebar");
+      const isMob = window.innerWidth < 768;
+      const needsSidebar = Boolean(stop.requiresSidebar || stop.clampTo === "#sidebar");
+      let waitMs = 60;
+      if (sb) {
+        const collapsed = sb.classList.contains("w-0");
+        if (needsSidebar && collapsed) {
+          toggleSidebar();
+          waitMs = 270;
+        } else if (!needsSidebar && isMob && !collapsed) {
+          toggleSidebar();
+          waitMs = 250;
+        }
+      }
+
       if (typeof stop.ensureState === "function") {
         stop.ensureState();
       }
@@ -6467,7 +6508,7 @@
         setTimeout(() => {
           positionGuideSpotlight(stop, stops.length);
           startSandstormLoop();
-        }, 50);
+        }, waitMs);
       });
     }
     function resolveNoBisectionRect(target, raw, stop, vw, vh) {
@@ -6524,12 +6565,21 @@
       return { left, top, right: left + width, bottom: top + height, width, height };
     }
     function positionGuideSpotlight(stop, totalStops) {
-      const target = document.querySelector(stop.selector);
+      const isMob = window.innerWidth < 768;
+      const targetSel = (isMob && stop.mobileSelector) || stop.selector;
+      const clickSel = (isMob && stop.mobileClickTarget) || stop.clickTarget;
+      const effectiveStop = (isMob && stop.mobileClampTo) ? { ...stop, clampTo: stop.mobileClampTo } : stop;
+
+      const target = document.querySelector(targetSel);
       if (!target) { endGuidedTour(); return; }
-      target.scrollIntoView({ behavior: "instant", block: "nearest" });
+      target.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" });
+      const clickElPre = clickSel ? document.querySelector(clickSel) : null;
+      if (clickElPre) {
+        clickElPre.scrollIntoView({ behavior: "instant", block: "nearest", inline: "center" });
+      }
       const raw = target.getBoundingClientRect();
       const vw = window.innerWidth, vh = window.innerHeight;
-      guideRect = resolveNoBisectionRect(target, raw, stop, vw, vh);
+      guideRect = resolveNoBisectionRect(target, raw, effectiveStop, vw, vh);
       const { left, top, right, bottom, width, height } = guideRect;
 
       Object.assign(document.getElementById("guideMaskTop").style, { left: "0px", top: "0px", width: vw + "px", height: top + "px" });
@@ -6541,7 +6591,7 @@
       // 定位内圈赤陶慢呼吸高亮目标，并绑定真实点击推进 + 严格点击隔离范围
       const pulseEl = document.getElementById("guideClickPulse");
       detachGuideClickListener();
-      const clickEl = stop.clickTarget ? document.querySelector(stop.clickTarget) : null;
+      const clickEl = clickElPre;
       activeGuideAllowedRoot = stop.allowTargetArea ? target : null;
       if (clickEl && pulseEl) {
         activeGuideClickEl = clickEl;
@@ -8036,10 +8086,21 @@
                 <div class="text-xs font-semibold" style="color:#344E37;">${data.is_public_deployment ? "公网访问链接（可直接分享体验）" : "公网访问链接（GitHub Pages）"}</div>
                 <div class="flex items-center justify-between gap-2">
                   <a href="${escapeHtml(data.public_url)}" target="_blank" class="text-xs font-mono-tech underline break-all" style="color:#2D4A30;">${escapeHtml(data.public_url)}</a>
-                  <button onclick="copyText('${escapeHtml(data.public_url)}')" class="shrink-0 px-2.5 py-1 text-xs bg-white border rounded-lg">复制</button>
+                  <button onclick="copyText('${escapeHtml(data.public_url)}')" class="shrink-0 px-2.5 py-1 text-xs bg-white border rounded-lg whitespace-nowrap">复制</button>
                 </div>
               </div>
             ` : ""}
+
+            <!-- PWA 一键安装为独立桌面 / 手机 App -->
+            <div class="p-3.5 rounded-xl border space-y-2" style="background:#FAF8F4; border-color:rgba(196,154,72,0.34);">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-xs font-semibold" style="color:var(--ink);">安装为手机 / 桌面独立 App（PWA）</div>
+                <a href="${escapeHtml(data.public_url || data.local_url)}" target="_blank" class="shrink-0 px-2.5 py-1 text-[11px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap" style="background:var(--ink); color:#FAF6ED;">打开并安装</a>
+              </div>
+              <p class="text-[11px] leading-relaxed" style="color:var(--ink-secondary);">
+                已自动为本作品配好独立桌面图标与离线缓存：Android / 电脑浏览器打开后点右下角「安装到桌面」，iPhone Safari 点底部「分享 → 添加到主屏幕」，即可全屏启动、离线可用且保留记录。
+              </p>
+            </div>
 
             ${!data.is_public_deployment ? `
             <div class="p-3.5 rounded-xl border space-y-1.5" style="background:#FFFFFF; border-color:var(--hairline);">
@@ -9314,6 +9375,9 @@
       setInterval(() => { loadNotifications(true); loadDmUnreadBadge(); }, 30000);
       if (!localStorage.getItem(TUTORIAL_SEEN_KEY)) {
         openTutorialModal(0);
+      }
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
       }
     })();
   </script>

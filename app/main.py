@@ -10,7 +10,7 @@ from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -38,6 +38,14 @@ from app.cover import generate_auto_cover_svg, sanitize_svg
 from app.deploy import publish_github_pages, publish_local
 from app.icarus import IcarusLeaderboardManager
 from app.market import MarketManager, get_seed_author_profile
+from app.pwa import (
+    build_manifest,
+    build_service_worker_js,
+    extract_title_from_html,
+    generate_pwa_icon_png,
+    generate_pwa_icon_svg,
+    inject_pwa_shell,
+)
 from app.usage import DailyFreeQuotaManager, UsageTracker
 from app.workspace import WorkspaceError, WorkspaceManager
 
@@ -535,6 +543,53 @@ def serve_home() -> FileResponse:
     if not index_path.is_file():
         raise HTTPException(status_code=404, detail="前端工作台文件 web/index.html 不存在")
     return FileResponse(index_path, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/manifest.webmanifest")
+def serve_root_manifest() -> Response:
+    manifest = build_manifest(
+        app_id="/",
+        scope_prefix="",
+        title="Delphi · 应愿而生",
+        description="一句话生成、预览、改编并发布应用与 H5 小游戏的 AI Coding Agent 工作台",
+        theme_color="#1E1915",
+        background_color="#FBF7EE",
+    )
+    return Response(
+        content=json.dumps(manifest, ensure_ascii=False),
+        media_type="application/manifest+json; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.get("/sw.js")
+def serve_root_sw() -> Response:
+    js = build_service_worker_js(cache_name="delphi-pwa-root-v1", start_url="/")
+    return Response(
+        content=js,
+        media_type="application/javascript; charset=utf-8",
+        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    )
+
+
+@app.get("/pwa/icon-{size}.png")
+def serve_root_pwa_icon_png(size: int) -> Response:
+    if size not in {192, 512}:
+        raise HTTPException(status_code=404, detail="Unsupported icon size")
+    return Response(
+        content=generate_pwa_icon_png(size=size, accent_hex="#8C3B2B"),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/pwa/icon.svg")
+def serve_root_pwa_icon_svg() -> Response:
+    return Response(
+        content=generate_pwa_icon_svg("#8C3B2B"),
+        media_type="image/svg+xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/api/health")
@@ -1258,11 +1313,81 @@ def remix_market_item(
 def play_market_item(item_id: str) -> HTMLResponse:
     try:
         html = market_mgr.get_item_html(item_id)
+        item = market_mgr.get_item(item_id)
     except WorkspaceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return HTMLResponse(_inject_keyboard_bridge(html), headers={"Cache-Control": "no-store"})
+    title = (item.get("title") if item else "") or extract_title_from_html(html, fallback="Delphi 作品")
+    accent = (item.get("accent") if item else "") or "#8C3B2B"
+    wrapped = inject_pwa_shell(
+        _inject_keyboard_bridge(html),
+        scope_prefix=f"/market-play/{item_id}",
+        title=title,
+        theme_color=accent,
+        show_install_pill=True,
+    )
+    return HTMLResponse(wrapped, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/market-play/{item_id}/manifest.webmanifest")
+def serve_market_item_manifest(item_id: str) -> Response:
+    item = market_mgr.get_item(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="作品不存在")
+    manifest = build_manifest(
+        app_id=f"/market-play/{item_id}/",
+        scope_prefix=f"/market-play/{item_id}",
+        title=item.get("title") or "Delphi 作品",
+        description=item.get("description") or "",
+        theme_color=item.get("accent") or "#1E1915",
+    )
+    return Response(
+        content=json.dumps(manifest, ensure_ascii=False),
+        media_type="application/manifest+json; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=600"},
+    )
+
+
+@app.get("/market-play/{item_id}/sw.js")
+def serve_market_item_sw(item_id: str) -> Response:
+    if not market_mgr.get_item(item_id):
+        raise HTTPException(status_code=404, detail="作品不存在")
+    js = build_service_worker_js(
+        cache_name=f"delphi-pwa-mkt-{item_id}-v1",
+        start_url=f"/market-play/{item_id}/",
+    )
+    return Response(
+        content=js,
+        media_type="application/javascript; charset=utf-8",
+        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": f"/market-play/{item_id}/"},
+    )
+
+
+@app.get("/market-play/{item_id}/icon-{size}.png")
+def serve_market_item_icon_png(item_id: str, size: int) -> Response:
+    if size not in {192, 512}:
+        raise HTTPException(status_code=404, detail="Unsupported icon size")
+    item = market_mgr.get_item(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="作品不存在")
+    return Response(
+        content=generate_pwa_icon_png(size=size, accent_hex=item.get("accent") or "#8C3B2B"),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/market-play/{item_id}/icon.svg")
+def serve_market_item_icon_svg(item_id: str) -> Response:
+    item = market_mgr.get_item(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="作品不存在")
+    return Response(
+        content=generate_pwa_icon_svg(item.get("accent") or "#8C3B2B"),
+        media_type="image/svg+xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1717,8 +1842,107 @@ def serve_published(project_id: str) -> HTMLResponse:
             status_code=404,
             headers={"Cache-Control": "no-store"},
         )
-    # 发布版返回纯净 HTML，不注入任何调试脚本
-    return HTMLResponse(published_file.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+    # 发布版绝不注入任何调试监控脚本，仅附加轻量 PWA 清单与离线能力（独立打开可一键安装为手机/桌面 App）
+    raw_html = published_file.read_text(encoding="utf-8")
+    try:
+        meta = workspace_mgr.get_meta(project_id)
+    except Exception:
+        meta = {}
+    title = extract_title_from_html(raw_html, fallback=str(meta.get("title") or "Delphi 应用"))
+    wrapped = inject_pwa_shell(
+        raw_html,
+        scope_prefix=f"/published/{project_id}",
+        title=title,
+        theme_color="#1E1915",
+        show_install_pill=True,
+    )
+    return HTMLResponse(wrapped, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/published/{project_id}/manifest.webmanifest")
+def serve_published_manifest(project_id: str) -> Response:
+    try:
+        published_file = workspace_mgr.get_published_path(project_id)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if published_file is None:
+        raise HTTPException(status_code=404, detail="尚未发布")
+    raw_html = published_file.read_text(encoding="utf-8")
+    try:
+        meta = workspace_mgr.get_meta(project_id)
+    except Exception:
+        meta = {}
+    title = extract_title_from_html(raw_html, fallback=str(meta.get("title") or "Delphi 应用"))
+    manifest = build_manifest(
+        app_id=f"/published/{project_id}/",
+        scope_prefix=f"/published/{project_id}",
+        title=title,
+        theme_color="#1E1915",
+    )
+    return Response(
+        content=json.dumps(manifest, ensure_ascii=False),
+        media_type="application/manifest+json; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=600"},
+    )
+
+
+@app.get("/published/{project_id}/sw.js")
+def serve_published_sw(project_id: str) -> Response:
+    try:
+        published_file = workspace_mgr.get_published_path(project_id)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if published_file is None:
+        raise HTTPException(status_code=404, detail="尚未发布")
+    js = build_service_worker_js(
+        cache_name=f"delphi-pwa-pub-{project_id}-v1",
+        start_url=f"/published/{project_id}/",
+    )
+    return Response(
+        content=js,
+        media_type="application/javascript; charset=utf-8",
+        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": f"/published/{project_id}/"},
+    )
+
+
+@app.get("/published/{project_id}/icon-{size}.png")
+def serve_published_icon_png(project_id: str, size: int) -> Response:
+    if size not in {192, 512}:
+        raise HTTPException(status_code=404, detail="Unsupported icon size")
+    try:
+        published_file = workspace_mgr.get_published_path(project_id)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if published_file is None:
+        raise HTTPException(status_code=404, detail="尚未发布")
+    return Response(
+        content=generate_pwa_icon_png(size=size, accent_hex="#8C3B2B"),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/published/{project_id}/icon.svg")
+def serve_published_icon_svg(project_id: str) -> Response:
+    try:
+        published_file = workspace_mgr.get_published_path(project_id)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if published_file is None:
+        raise HTTPException(status_code=404, detail="尚未发布")
+    return Response(
+        content=generate_pwa_icon_svg("#8C3B2B"),
+        media_type="image/svg+xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 # ---------------------------------------------------------------------------

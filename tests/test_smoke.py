@@ -743,7 +743,33 @@ def run_all_tests() -> None:
         assert ws.get_meta(p_cmp).get("context_summary_count") == 2 + COMPACT_BATCH_SIZE
         print("[PASS] 18. 双层触发式上下文压缩（单轮微折叠 + 跨轮批量滚动摘要与缓存保护）通过")
 
-        print("\n全部 18 项冒烟验收测试通过！")
+        # 19. 动态 PWA 自动打包（平台本身 + 已发布作品 + 市场作品 Manifest / SW / PNG 图标）
+        r_root_mf = client.get("/manifest.webmanifest")
+        assert r_root_mf.status_code == 200 and r_root_mf.json()["display"] == "standalone"
+        r_root_sw = client.get("/sw.js")
+        assert r_root_sw.status_code == 200 and "serviceWorker" not in r_root_sw.text and "caches.open" in r_root_sw.text
+        r_root_png = client.get("/pwa/icon-192.png")
+        assert r_root_png.status_code == 200 and r_root_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+        r_pub_html = client.get(f"/published/{pid_fb}/")
+        assert r_pub_html.status_code == 200 and f"/published/{pid_fb}/manifest.webmanifest" in r_pub_html.text
+        assert "PREVIEW_RUNTIME_ERROR" not in r_pub_html.text
+        r_pub_mf = client.get(f"/published/{pid_fb}/manifest.webmanifest")
+        assert r_pub_mf.status_code == 200 and r_pub_mf.json()["start_url"] == f"/published/{pid_fb}/"
+        r_pub_sw = client.get(f"/published/{pid_fb}/sw.js")
+        assert r_pub_sw.status_code == 200 and r_pub_sw.headers.get("service-worker-allowed") == f"/published/{pid_fb}/"
+        r_pub_png = client.get(f"/published/{pid_fb}/icon-512.png")
+        assert r_pub_png.status_code == 200 and r_pub_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+        r_mkt_mf = client.get(f"/market-play/{item_a['id']}/manifest.webmanifest")
+        assert r_mkt_mf.status_code == 200 and r_mkt_mf.json()["name"] == "原地更新测试v2"
+        r_mkt_sw = client.get(f"/market-play/{item_a['id']}/sw.js")
+        assert r_mkt_sw.status_code == 200 and "caches.open" in r_mkt_sw.text
+        r_mkt_png = client.get(f"/market-play/{item_a['id']}/icon-192.png")
+        assert r_mkt_png.status_code == 200 and r_mkt_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+        print("[PASS] 19. 动态 PWA 自动打包（独立 Manifest / 离线 Service Worker / PNG 桌面图标）通过")
+
+        print("\n全部 19 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent
