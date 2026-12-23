@@ -39,6 +39,7 @@ from app.config import (
 from app.cover import generate_auto_cover_svg, sanitize_svg
 from app.deploy import publish_github_pages, publish_local
 from app.game_hub import (
+    AppCloudStorageManager,
     GameLeaderboardManager,
     GameRoomManager,
     MAX_WS_PAYLOAD_BYTES,
@@ -171,6 +172,7 @@ auth_mgr = AuthManager()
 icarus_mgr = IcarusLeaderboardManager()
 game_lb_mgr = GameLeaderboardManager()
 game_room_mgr = GameRoomManager()
+app_storage_mgr = AppCloudStorageManager()
 coding_agent = CodingAgent(workspace_mgr, usage_tracker=usage_tracker)
 
 # 可在运行期或测试中读取/调整的每日免费体验限额
@@ -280,7 +282,12 @@ class GameScoreSubmitRequest(BaseModel):
     score: float
     player_name: str = Field(default="", max_length=32)
     lower_is_better: bool = False
+    unit: str = Field(default="", max_length=8)
     meta: dict[str, Any] | None = None
+
+
+class AppStoragePutRequest(BaseModel):
+    value: Any = None
 
 
 class MarketCoverIconRequest(BaseModel):
@@ -621,7 +628,7 @@ def _build_delphi_game_sdk_script(game_id: str) -> str:
         "      return Promise.resolve({ id: u.id, name: u.name, authenticated: Boolean(u.token) });\n"
         "    },\n"
         "    submitScore: function(score, opts){\n"
-        "      var body = { score: Number(score), lower_is_better: Boolean(opts && opts.lowerIsBetter), player_name: (opts && opts.playerName) || '', meta: (opts && opts.meta) || null };\n"
+        "      var body = { score: Number(score), lower_is_better: Boolean(opts && opts.lowerIsBetter), unit: (opts && opts.unit) || '', player_name: (opts && opts.playerName) || '', meta: (opts && opts.meta) || null };\n"
         "      if (inFrame) return callParent('submitScore', body);\n"
         "      return fetch('/api/games/' + encodeURIComponent(GAME_ID) + '/leaderboard', { method: 'POST', headers: standaloneHeaders(), body: JSON.stringify(body) }).then(function(r){ return r.json(); });\n"
         "    },\n"
@@ -629,6 +636,44 @@ def _build_delphi_game_sdk_script(game_id: str) -> str:
         "      var lower = Boolean(opts && opts.lowerIsBetter);\n"
         "      if (inFrame) return callParent('getLeaderboard', { lower_is_better: lower });\n"
         "      return fetch('/api/games/' + encodeURIComponent(GAME_ID) + '/leaderboard?lower_is_better=' + (lower ? '1' : '0'), { headers: standaloneHeaders() }).then(function(r){ return r.json(); });\n"
+        "    },\n"
+        "    storage: {\n"
+        "      get: function(key, fallback){\n"
+        "        var lsKey = 'delphi_cloud_' + GAME_ID + '_' + String(key || 'data');\n"
+        "        function readLocal(){ try { var raw = localStorage.getItem(lsKey); return raw !== null ? JSON.parse(raw) : fallback; } catch(e){ return fallback; } }\n"
+        "        if (inFrame) {\n"
+        "          return callParent('storageGet', { key: String(key || 'data') }).then(function(res){\n"
+        "            if (res && res.cloud && res.exists) { try { localStorage.setItem(lsKey, JSON.stringify(res.value)); } catch(e){} return res.value; }\n"
+        "            return readLocal();\n"
+        "          }).catch(readLocal);\n"
+        "        }\n"
+        "        var u = getStandaloneGuest();\n"
+        "        if (!u.token) return Promise.resolve(readLocal());\n"
+        "        return fetch('/api/apps/' + encodeURIComponent(GAME_ID) + '/storage/' + encodeURIComponent(String(key || 'data')), { headers: standaloneHeaders() })\n"
+        "          .then(function(r){ return r.ok ? r.json() : null; })\n"
+        "          .then(function(d){ if (d && d.exists) { try { localStorage.setItem(lsKey, JSON.stringify(d.value)); } catch(e){} return d.value; } return readLocal(); })\n"
+        "          .catch(readLocal);\n"
+        "      },\n"
+        "      set: function(key, value){\n"
+        "        var lsKey = 'delphi_cloud_' + GAME_ID + '_' + String(key || 'data');\n"
+        "        try { localStorage.setItem(lsKey, JSON.stringify(value)); } catch(e){}\n"
+        "        if (inFrame) return callParent('storageSet', { key: String(key || 'data'), value: value }).catch(function(){ return { ok: true, cloud: false }; });\n"
+        "        var u = getStandaloneGuest();\n"
+        "        if (!u.token) return Promise.resolve({ ok: true, cloud: false });\n"
+        "        return fetch('/api/apps/' + encodeURIComponent(GAME_ID) + '/storage/' + encodeURIComponent(String(key || 'data')), { method: 'PUT', headers: standaloneHeaders(), body: JSON.stringify({ value: value }) })\n"
+        "          .then(function(r){ return r.ok ? r.json() : { ok: true, cloud: false }; })\n"
+        "          .catch(function(){ return { ok: true, cloud: false }; });\n"
+        "      },\n"
+        "      remove: function(key){\n"
+        "        var lsKey = 'delphi_cloud_' + GAME_ID + '_' + String(key || 'data');\n"
+        "        try { localStorage.removeItem(lsKey); } catch(e){}\n"
+        "        if (inFrame) return callParent('storageRemove', { key: String(key || 'data') }).catch(function(){ return { ok: true, cloud: false }; });\n"
+        "        var u = getStandaloneGuest();\n"
+        "        if (!u.token) return Promise.resolve({ ok: true, cloud: false });\n"
+        "        return fetch('/api/apps/' + encodeURIComponent(GAME_ID) + '/storage/' + encodeURIComponent(String(key || 'data')), { method: 'DELETE', headers: standaloneHeaders() })\n"
+        "          .then(function(r){ return r.ok ? r.json() : { ok: true, cloud: false }; })\n"
+        "          .catch(function(){ return { ok: true, cloud: false }; });\n"
+        "      }\n"
         "    },\n"
         "    room: {\n"
         "      create: function(opts){ return inFrame ? callParent('roomCreate', opts || {}) : openStandaloneRoom('NEW', opts || {}); },\n"
@@ -651,6 +696,7 @@ def _build_delphi_game_sdk_script(game_id: str) -> str:
         "      getState: function(){ return activeRoom; }\n"
         "    }\n"
         "  };\n"
+        "  window.DelphiApp = window.DelphiGame;\n"
         "})();\n</script>"
     )
 
@@ -1715,6 +1761,7 @@ def submit_game_leaderboard_score(
             avatar_color=pcolor,
             avatar_url=pavatar,
             lower_is_better=body.lower_is_better,
+            unit=body.unit,
             meta=body.meta,
         )
     except ValueError as exc:
@@ -1756,6 +1803,57 @@ def submit_market_game_leaderboard(
         authorization=authorization,
         x_guest_id=x_guest_id,
     )
+
+
+# ---------------------------------------------------------------------------
+# 轻量软件 & 闯关游戏通用云端防丢 KV 存储（严格登录隔离，单条 <= 64KB）
+# ---------------------------------------------------------------------------
+@app.get("/api/apps/{app_id}/storage/{storage_key}")
+def get_app_cloud_storage(
+    app_id: str,
+    storage_key: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = _require_user(authorization)
+    try:
+        res = app_storage_mgr.get_value(app_id, user["id"], storage_key)
+        res["cloud"] = True
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/apps/{app_id}/storage/{storage_key}")
+def put_app_cloud_storage(
+    app_id: str,
+    storage_key: str,
+    body: AppStoragePutRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = _require_user(authorization)
+    _enforce_rate_limit("app_storage", user["id"], limit=60, window_seconds=60.0)
+    try:
+        res = app_storage_mgr.set_value(app_id, user["id"], storage_key, body.value)
+        res["cloud"] = True
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/apps/{app_id}/storage/{storage_key}")
+def delete_app_cloud_storage(
+    app_id: str,
+    storage_key: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user = _require_user(authorization)
+    _enforce_rate_limit("app_storage", user["id"], limit=60, window_seconds=60.0)
+    try:
+        res = app_storage_mgr.delete_value(app_id, user["id"], storage_key)
+        res["cloud"] = True
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.websocket("/ws/game/{game_id}/{room_code}")

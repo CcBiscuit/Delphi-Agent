@@ -33,6 +33,7 @@ from fastapi import WebSocket
 from app.config import WORKSPACES_DIR
 
 _GAME_ID_RE = re.compile(r"^[a-zA-Z0-9:_-]{2,80}$")
+_STORAGE_KEY_RE = re.compile(r"^[a-zA-Z0-9._:-]{1,64}$")
 _ROOM_CODE_RE = re.compile(r"^[A-Z0-9]{4,8}$")
 _ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -40,6 +41,8 @@ MAX_ACTIVE_ROOMS = 200
 MAX_ROOM_PLAYERS = 8
 MAX_WS_PAYLOAD_BYTES = 16 * 1024
 WS_RATE_LIMIT_PER_SEC = 30
+MAX_STORAGE_VALUE_BYTES = 64 * 1024
+MAX_STORAGE_KEYS_PER_USER_APP = 32
 
 
 def _now_iso() -> str:
@@ -112,6 +115,7 @@ class GameLeaderboardManager:
         avatar_color: str = "#8C3B2B",
         avatar_url: str = "",
         lower_is_better: bool = False,
+        unit: str = "",
         meta: dict[str, Any] | None = None,
         profiles_map: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -132,7 +136,13 @@ class GameLeaderboardManager:
         clean_name = (player_name or "旅人").strip()[:32] or "旅人"
         clean_color = (avatar_color or "#8C3B2B").strip()[:24] or "#8C3B2B"
         clean_avatar = (avatar_url or "").strip()[:260]
-        meta_str = json.dumps(meta or {}, ensure_ascii=False)[:400]
+        meta_obj: dict[str, Any] = dict(meta) if isinstance(meta, dict) else {}
+        clean_unit = (unit or str(meta_obj.get("unit") or "")).strip()[:8]
+        if clean_unit:
+            meta_obj["unit"] = clean_unit
+        if lower_is_better:
+            meta_obj["lower_is_better"] = True
+        meta_str = json.dumps(meta_obj, ensure_ascii=False)[:400]
         now = _now_iso()
         is_new_best = False
 
@@ -201,9 +211,24 @@ class GameLeaderboardManager:
         order_sql = "score ASC, updated_at ASC" if lower_is_better else "score DESC, updated_at ASC"
 
         with self._lock, self._connect() as conn:
+            # 若未显式传 lower_is_better，自动读取该游戏已有记录中的排序偏好
+            if not lower_is_better:
+                sample = conn.execute(
+                    "SELECT meta_json FROM game_scores WHERE game_id = ? ORDER BY updated_at DESC LIMIT 1",
+                    (clean_gid,),
+                ).fetchone()
+                if sample:
+                    try:
+                        sm = json.loads(sample["meta_json"] or "{}")
+                        if isinstance(sm, dict) and sm.get("lower_is_better"):
+                            lower_is_better = True
+                            order_sql = "score ASC, updated_at ASC"
+                    except Exception:
+                        pass
+
             rows = conn.execute(
                 f"""
-                SELECT player_id, player_name, avatar_color, avatar_url, score, updated_at
+                SELECT player_id, player_name, avatar_color, avatar_url, score, meta_json, updated_at
                 FROM game_scores
                 WHERE game_id = ?
                 ORDER BY {order_sql}
@@ -238,10 +263,20 @@ class GameLeaderboardManager:
 
         prof_map = profiles_map or {}
         entries: list[dict[str, Any]] = []
+        board_unit = ""
         for idx, r in enumerate(rows, start=1):
             pid = str(r["player_id"])
             live = prof_map.get(pid) or {}
             sc_val = float(r["score"])
+            entry_unit = ""
+            try:
+                m_obj = json.loads(r["meta_json"] or "{}")
+                if isinstance(m_obj, dict):
+                    entry_unit = str(m_obj.get("unit") or "").strip()[:8]
+            except Exception:
+                entry_unit = ""
+            if entry_unit and not board_unit:
+                board_unit = entry_unit
             entries.append(
                 {
                     "rank": idx,
@@ -250,6 +285,7 @@ class GameLeaderboardManager:
                     "avatar_color": live.get("avatar_color") or str(r["avatar_color"] or "#8C3B2B"),
                     "avatar_url": live.get("avatar_url") if live else str(r["avatar_url"] or ""),
                     "score": int(sc_val) if sc_val.is_integer() else round(sc_val, 2),
+                    "unit": entry_unit,
                     "updated_at": str(r["updated_at"] or ""),
                     "is_me": bool(player_id and pid == player_id),
                 }
@@ -259,8 +295,122 @@ class GameLeaderboardManager:
             "total_players": total_players,
             "my_best": my_best,
             "my_rank": my_rank,
+            "unit": board_unit,
+            "lower_is_better": lower_is_better,
             "entries": entries,
         }
+
+
+class AppCloudStorageManager:
+    """
+    面向轻量软件（记账本/待办/习惯/笔记）与养成闯关游戏的云端防丢 KV 存储（SQLite 持久化）。
+    严格按 (app_id, user_id) 双重隔离，限制单条 <= 64KB、每用户每应用 <= 32 键。
+    """
+
+    def __init__(self, root_dir: Path | None = None) -> None:
+        self.root_dir = Path(root_dir) if root_dir is not None else WORKSPACES_DIR
+        self.root_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.root_dir / "_game_hub.db"
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_storage (
+                    app_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    storage_key TEXT NOT NULL,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (app_id, user_id, storage_key)
+                )
+                """
+            )
+            conn.commit()
+
+    @staticmethod
+    def _validate_key(key: str) -> str:
+        clean = (key or "").strip()
+        if not clean or not _STORAGE_KEY_RE.match(clean):
+            raise ValueError("存储键名仅允许 1~64 位字母、数字、点、下划线、冒号或短横线")
+        return clean
+
+    def get_value(self, app_id: str, user_id: str, key: str) -> dict[str, Any]:
+        clean_aid = sanitize_game_id(app_id)
+        clean_uid = (user_id or "").strip()[:64]
+        clean_key = self._validate_key(key)
+        if not clean_uid:
+            raise ValueError("缺少用户标识")
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json, updated_at FROM app_storage WHERE app_id = ? AND user_id = ? AND storage_key = ?",
+                (clean_aid, clean_uid, clean_key),
+            ).fetchone()
+        if not row:
+            return {"exists": False, "key": clean_key, "value": None, "updated_at": None}
+        try:
+            val = json.loads(row["value_json"])
+        except Exception:
+            val = row["value_json"]
+        return {"exists": True, "key": clean_key, "value": val, "updated_at": str(row["updated_at"])}
+
+    def set_value(self, app_id: str, user_id: str, key: str, value: Any) -> dict[str, Any]:
+        clean_aid = sanitize_game_id(app_id)
+        clean_uid = (user_id or "").strip()[:64]
+        clean_key = self._validate_key(key)
+        if not clean_uid:
+            raise ValueError("缺少用户标识")
+        serialized = json.dumps(value, ensure_ascii=False)
+        if len(serialized.encode("utf-8")) > MAX_STORAGE_VALUE_BYTES:
+            raise ValueError("单条云端存档不能超过 64 KB")
+        now = _now_iso()
+        with self._lock, self._connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM app_storage WHERE app_id = ? AND user_id = ? AND storage_key = ?",
+                (clean_aid, clean_uid, clean_key),
+            ).fetchone()
+            if not exists:
+                cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM app_storage WHERE app_id = ? AND user_id = ?",
+                        (clean_aid, clean_uid),
+                    ).fetchone()[0]
+                )
+                if cnt >= MAX_STORAGE_KEYS_PER_USER_APP:
+                    raise ValueError(f"单个应用最多保存 {MAX_STORAGE_KEYS_PER_USER_APP} 个云端存档键")
+            conn.execute(
+                """
+                INSERT INTO app_storage (app_id, user_id, storage_key, value_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(app_id, user_id, storage_key)
+                DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                """,
+                (clean_aid, clean_uid, clean_key, serialized, now),
+            )
+            conn.commit()
+        return {"ok": True, "key": clean_key, "updated_at": now}
+
+    def delete_value(self, app_id: str, user_id: str, key: str) -> dict[str, Any]:
+        clean_aid = sanitize_game_id(app_id)
+        clean_uid = (user_id or "").strip()[:64]
+        clean_key = self._validate_key(key)
+        if not clean_uid:
+            raise ValueError("缺少用户标识")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM app_storage WHERE app_id = ? AND user_id = ? AND storage_key = ?",
+                (clean_aid, clean_uid, clean_key),
+            )
+            conn.commit()
+        return {"ok": True, "key": clean_key}
 
 
 @dataclass

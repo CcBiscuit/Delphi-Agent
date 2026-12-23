@@ -30,8 +30,13 @@ MODE_GUIDES = {
 - 必须具备完整游戏状态机：`开始画面 -> 进行中 -> 暂停 -> 结算（Game Over） -> 一键重开`。
 - 必须展示清晰 HUD：当前得分、最高分（写入 `localStorage`）、关键状态提示。
 - **双端操控必做**：桌面端支持键盘方向键/WASD/空格暂停（**必须同时判断 `e.code` 如 `KeyW/KeyA/KeyS/KeyD/ArrowUp` 与 `e.key`**，确保用户开着中文输入法也能正常操控，且暂停态按方向键可自动恢复）；移动端**必须**提供触控虚拟按钮或手势滑动操控，保证手机直接打开就能玩。
-- **平台全服排行榜与联机 SDK（`window.DelphiGame`）**：
-  - 凡是有计分/过关/竞速的小游戏，在结算或刷新最高分时可调用 `window.DelphiGame?.submitScore(score)` 自动上云端全服排行榜，调用 `await window.DelphiGame?.getLeaderboard()` 读取全服榜（务必用可选链 `?.` + `catch(()=>{})` 兼容离线打开）。
+- **平台排行榜、云端存档与联机 SDK（`window.DelphiGame`）**：
+  - 凡是**有胜负或可量化成绩**的小游戏，结算时按类型调用 `window.DelphiGame?.submitScore(value, opts)` 上云端全服榜（务必用可选链 `?.` + `.catch(()=>{})` 兼容离线打开）：
+    - 计分类（贪吃蛇/2048/打砖块）：`submitScore(score, { unit: "分" })`
+    - 竞速/解谜类（扫雷/数独/华容道）：`submitScore(seconds, { unit: "秒", lowerIsBetter: true })` 或 `{ unit: "步", lowerIsBetter: true }`
+    - 棋牌对战类（五子棋/象棋）：`submitScore(wins, { unit: "胜" })`
+    - 纯创意/沙盒/无胜负解压玩具无需强行上报排行榜。
+  - 凡是有**关卡进度/养成存档/解锁图鉴**的游戏，可用 `await window.DelphiGame?.storage.get("save", defaultObj)` 和 `window.DelphiGame?.storage.set("save", obj)`（已登录用户自动云端跨设备防丢同步，游客自动降级本地 `localStorage`）。
   - 当用户明确要求**双人联机 / 跨设备在线对战 / 一起玩**（如双人联机五子棋、双人贪吃蛇对战、你画我猜）时，使用平台内置 `window.DelphiGame.room` 实时房间 SDK（无需自建后端）：
     - `const info = await window.DelphiGame.room.create({ maxPlayers: 2 })` → 返回 `{ roomCode, playerIndex, isHost, players }`，向玩家醒目展示 4 位房间号供好友加入；
     - `const info = await window.DelphiGame.room.join(code)` → 输入 4 位房间号加入好友房间；
@@ -42,6 +47,9 @@ MODE_GUIDES = {
 - 注重信息架构与现代卡片式布局，移动端（390px 宽度）与桌面端都要排版舒适、无横向溢出。
 - 首次打开即内置 **3~6 条贴近真实场景的示例数据**（仅在 `localStorage` 为空时初始化），让页面一打开就很饱满好用。
 - 核心增删改查（CRUD）、筛选/搜索、统计指标必须全部真实联动并持久化到 `localStorage`。
+- **云端防丢同步与多人协作 SDK（`window.DelphiApp`，与 `window.DelphiGame` 等价）**：
+  - 实用软件（记账本、待办清单、习惯打卡、番茄钟、笔记、单词卡）在读写核心数据时，优先配合 `await window.DelphiApp?.storage.get("data", defaultData)` 和 `window.DelphiApp?.storage.set("data", data)`（登录用户自动云端跨设备同步、清缓存不丢，游客/离线自动降级 `localStorage`，务必用 `?.` 与 `try/catch` 兜底）；
+  - 若用户需要多人实时协作工具（如共享清单、一起画画白板、聚会点餐投票），同样可直接调用 `window.DelphiApp.room`（`create / join / send / on`）实现 4 位房间码跨设备同步。
 - 重要操作提供清晰反馈（Toast、空状态引导、删除确认等）。""",
     "auto": """## 当前模式：✨ 自动判断
 - 根据用户需求自动判断是「H5 小游戏」还是「轻量 Web App / 工具」。

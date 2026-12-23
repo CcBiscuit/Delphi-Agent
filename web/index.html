@@ -4904,6 +4904,22 @@
         thumb.classList.add("hidden");
       }
 
+      const lbBtn = document.getElementById("playModalLeaderboardBtn");
+      if (lbBtn) {
+        // 轻量软件（App）默认隐藏「排行榜」按钮避免出戏；若该作品已有上榜记录则在下方静默探测后自动展示
+        lbBtn.classList.toggle("hidden", it.category === "app");
+      }
+      if (it.category === "app" && it.id) {
+        fetch(`/api/market/${encodeURIComponent(it.id)}/leaderboard`)
+          .then(r => r.ok ? r.json() : null)
+          .then(d => {
+            if (d && d.total_players > 0 && currentModalMarketItemId === it.id) {
+              document.getElementById("playModalLeaderboardBtn")?.classList.remove("hidden");
+            }
+          })
+          .catch(() => {});
+      }
+
       const likeBtn = document.getElementById("playModalLikeBtn");
       const favBtn = document.getElementById("playModalFavBtn");
       document.getElementById("playModalLikeCount").textContent = String(it.likes_count || 0);
@@ -5034,16 +5050,17 @@
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "加载失败");
         const entries = Array.isArray(data.entries) ? data.entries : [];
+        const unitText = data.unit ? ` ${data.unit}` : "";
         const parts = [`共 ${data.total_players || 0} 位玩家`];
         if (data.my_best !== null && data.my_best !== undefined) {
-          parts.push(`我的最佳 ${data.my_best}${data.my_rank ? `（第 ${data.my_rank} 名）` : ""}`);
+          parts.push(`我的最佳 ${data.my_best}${unitText}${data.my_rank ? `（第 ${data.my_rank} 名）` : ""}`);
         }
         if (data.room_stats && data.room_stats.online_players > 0) {
           parts.push(`${data.room_stats.online_players} 人联机中`);
         }
         if (metaEl) metaEl.textContent = "· " + parts.join(" · ");
         if (!entries.length) {
-          listEl.innerHTML = `<div class="py-6 text-center text-xs" style="color:var(--ink-muted);">暂无上榜成绩，玩一局即可成为全服第一名！</div>`;
+          listEl.innerHTML = `<div class="py-6 text-center text-xs" style="color:var(--ink-muted);">暂无上榜记录（支持按分数、用时、步数或胜场自动记录）</div>`;
           return;
         }
         listEl.innerHTML = entries.map(e => {
@@ -5052,6 +5069,7 @@
           const avBg = hasImg ? "#F5F2EB" : escapeHtml(e.avatar_color || "#8C3B2B");
           const avInner = buildAvatarInnerHtml(e.player_name, e.avatar_color, e.avatar_url, false);
           const canProfile = e.player_id && e.player_id.startsWith("usr_");
+          const scoreLabel = `${e.score}${e.unit ? " " + e.unit : ""}`;
           return `
             <div class="py-2 flex items-center justify-between gap-2 text-xs" style="${e.is_me ? "background:rgba(196,154,72,0.08); border-radius:8px; padding-left:6px; padding-right:6px;" : ""}">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -5059,7 +5077,7 @@
                 <div ${canProfile ? `data-uid="${escapeHtml(e.player_id)}" onclick="openCreatorProfileModal(this.dataset.uid)"` : ""} class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-semibold text-white overflow-hidden shrink-0 ${canProfile ? "cursor-pointer hover:opacity-85" : ""}" style="background:${avBg};">${avInner}</div>
                 <span class="truncate font-medium" style="color:var(--ink);">${escapeHtml(e.player_name)}${e.is_me ? ` <span class="text-[10px] px-1 py-0.5 rounded" style="background:var(--terracotta-soft); color:var(--terracotta);">我</span>` : ""}</span>
               </div>
-              <span class="font-mono-tech font-semibold shrink-0" style="color:var(--terracotta);">${escapeHtml(String(e.score))}</span>
+              <span class="font-mono-tech font-semibold shrink-0" style="color:var(--terracotta);">${escapeHtml(scoreLabel)}</span>
             </div>`;
         }).join("");
       } catch (err) {
@@ -7909,15 +7927,50 @@
               score: Number(payload.score),
               player_name: payload.player_name || p.name,
               lower_is_better: Boolean(payload.lower_is_better),
+              unit: String(payload.unit || "").slice(0, 8),
               meta: payload.meta || null,
             }),
           });
           const resData = await resp.json();
           if (!resp.ok) throw new Error(resData.detail || "提交分数失败");
           reply(true, resData);
-          if (isFromMarket && !document.getElementById("playModalLeaderboardPanel")?.classList.contains("hidden")) {
-            loadPlayModalLeaderboard();
+          if (isFromMarket) {
+            document.getElementById("playModalLeaderboardBtn")?.classList.remove("hidden");
+            if (!document.getElementById("playModalLeaderboardPanel")?.classList.contains("hidden")) {
+              loadPlayModalLeaderboard();
+            }
           }
+          return;
+        }
+
+        if (action === "storageGet") {
+          if (!isLoggedIn()) { reply(true, { cloud: false, exists: false, value: null }); return; }
+          const k = encodeURIComponent(String(payload.key || "data"));
+          const resp = await fetch(`/api/apps/${encodeURIComponent(gameId)}/storage/${k}`);
+          if (!resp.ok) { reply(true, { cloud: false, exists: false, value: null }); return; }
+          reply(true, await resp.json());
+          return;
+        }
+
+        if (action === "storageSet") {
+          if (!isLoggedIn()) { reply(true, { ok: true, cloud: false }); return; }
+          const k = encodeURIComponent(String(payload.key || "data"));
+          const resp = await fetch(`/api/apps/${encodeURIComponent(gameId)}/storage/${k}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ value: payload.value }),
+          });
+          const resData = await resp.json().catch(() => ({ ok: false }));
+          if (!resp.ok) throw new Error(resData.detail || "云端保存失败");
+          reply(true, resData);
+          return;
+        }
+
+        if (action === "storageRemove") {
+          if (!isLoggedIn()) { reply(true, { ok: true, cloud: false }); return; }
+          const k = encodeURIComponent(String(payload.key || "data"));
+          const resp = await fetch(`/api/apps/${encodeURIComponent(gameId)}/storage/${k}`, { method: "DELETE" });
+          reply(true, { ok: resp.ok, cloud: resp.ok });
           return;
         }
 

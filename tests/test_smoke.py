@@ -769,15 +769,17 @@ def run_all_tests() -> None:
         assert r_mkt_png.status_code == 200 and r_mkt_png.content.startswith(b"\x89PNG\r\n\x1a\n")
         print("[PASS] 19. 动态 PWA 自动打包（独立 Manifest / 离线 Service Worker / PNG 桌面图标）通过")
 
-        # 20. 真实封面复用桌面图标 + 小游戏全服排行榜 + WebSocket 双人联机房间 + Token 硬上限/分级路由
+        # 20. 真实封面复用桌面图标 + 小游戏全服排行榜 + WebSocket 双人联机房间 + Token 硬上限/分级路由 + 云端防丢存档
         import base64
-        from app.game_hub import GameLeaderboardManager, GameRoomManager
+        from app.game_hub import AppCloudStorageManager, GameLeaderboardManager, GameRoomManager
         from app.pwa import generate_pwa_icon_png
 
         orig_game_lb = app_main.game_lb_mgr
         orig_game_room = app_main.game_room_mgr
+        orig_app_storage = app_main.app_storage_mgr
         app_main.game_lb_mgr = GameLeaderboardManager(tmp_dir)
         app_main.game_room_mgr = GameRoomManager()
+        app_main.app_storage_mgr = AppCloudStorageManager(tmp_dir)
         try:
             # 20a) 预置精选作品的 .jpg 封面直接作为 PWA 图标；自定义作品上传封面 PNG 后同步到市场与发布页图标
             r_seed_mf = client.get("/market-play/seed-neon-snake/manifest.webmanifest")
@@ -844,11 +846,49 @@ def run_all_tests() -> None:
             )
             assert ok_tok is False and "Token" in msg_tok
             print("[PASS] 20. 真实封面桌面图标、小游戏全服排行榜、WebSocket 双人联机与 Token 硬上限通过")
+
+            # 21. 竞速倒序自定义单位榜（秒）+ 软件/闯关通用云端防丢 KV 存储（严格登录隔离 + 64KB 限制）
+            r_sp1 = client.post(
+                "/api/games/market:seed-speedrun/leaderboard",
+                json={"score": 42.5, "lower_is_better": True, "unit": "秒"},
+                headers=alice_headers,
+            )
+            assert r_sp1.status_code == 200 and r_sp1.json()["unit"] == "秒"
+            r_sp2 = client.post(
+                "/api/games/market:seed-speedrun/leaderboard",
+                json={"score": 31.2, "lower_is_better": True, "unit": "秒", "player_name": "速通玩家"},
+                headers={"X-Guest-Id": "g_speedrunner"},
+            )
+            assert r_sp2.status_code == 200 and r_sp2.json()["my_rank"] == 1
+            r_sp_get = client.get("/api/games/market:seed-speedrun/leaderboard")
+            assert r_sp_get.status_code == 200 and r_sp_get.json()["entries"][0]["score"] == 31.2 and r_sp_get.json()["entries"][0]["unit"] == "秒"
+
+            # 未登录访问云端存档返回 401（游客在前端 SDK 无感降级 localStorage）
+            assert client.get("/api/apps/market:seed-ledger/storage/bills").status_code == 401
+            assert client.put("/api/apps/market:seed-ledger/storage/bills", json={"value": []}).status_code == 401
+            # Alice 写入、读取、删除云端存档，且超 64KB 被拒
+            r_put = client.put(
+                "/api/apps/market:seed-ledger/storage/bills",
+                json={"value": [{"title": "午饭", "amount": 28}]},
+                headers=alice_headers,
+            )
+            assert r_put.status_code == 200 and r_put.json()["cloud"] is True
+            r_get = client.get("/api/apps/market:seed-ledger/storage/bills", headers=alice_headers)
+            assert r_get.status_code == 200 and r_get.json()["exists"] is True and r_get.json()["value"][0]["amount"] == 28
+            assert client.put(
+                "/api/apps/market:seed-ledger/storage/too_big",
+                json={"value": "x" * (65 * 1024)},
+                headers=alice_headers,
+            ).status_code == 400
+            assert client.delete("/api/apps/market:seed-ledger/storage/bills", headers=alice_headers).status_code == 200
+            assert client.get("/api/apps/market:seed-ledger/storage/bills", headers=alice_headers).json()["exists"] is False
+            print("[PASS] 21. 自定义单位倒序榜（秒/步/胜）与软件/游戏通用云端防丢存档 SDK 通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
+            app_main.app_storage_mgr = orig_app_storage
 
-        print("\n全部 20 项冒烟验收测试通过！")
+        print("\n全部 21 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent
