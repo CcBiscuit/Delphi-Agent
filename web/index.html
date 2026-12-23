@@ -2407,25 +2407,15 @@
             <div id="playModalTitle" class="text-sm font-semibold truncate" style="color:var(--ink);">作品试玩</div>
             <div id="playModalMeta" class="text-[11px] truncate" style="color:var(--ink-muted);"></div>
           </div>
-          <button onclick="closeMarketPlayModal()" data-tip="关闭" class="md:hidden icon-btn !w-7 !h-7 shrink-0">×</button>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="playModalLeaderboardBtn" type="button" onclick="togglePlayModalLeaderboard()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--gold-dim);">
+              <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8m-4-4v4m-5-9a5 5 0 0010 0V5H7v7zm10-5h2a2 2 0 010 4h-2M7 7H5a2 2 0 000 4h2"/></svg>
+              <span>排行榜</span>
+            </button>
+            <button onclick="closeMarketPlayModal()" data-tip="关闭" class="md:hidden icon-btn !w-7 !h-7 shrink-0">×</button>
+          </div>
         </div>
-        <div class="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar w-full md:w-auto shrink-0">
-          <button id="playModalLikeBtn" onclick="toggleCurrentModalLike()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:#6B5E4E;">
-            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-7-4.5-9-9a5.2 5.2 0 019-3.4A5.2 5.2 0 0121 12c-2 4.5-9 9-9 9z"/></svg>
-            <span id="playModalLikeCount">0</span>
-          </button>
-          <button id="playModalFavBtn" onclick="toggleCurrentModalFavorite()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:#6B5E4E;">
-            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5-4.7-4.6 6.5-.9L12 3z"/></svg>
-            <span id="playModalFavCount">0</span>
-          </button>
-          <button id="playModalCommentJumpBtn" onclick="scrollToModalComments()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">
-            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12a8.5 8.5 0 01-12.5 7.5L3 21l1.5-5.2A8.5 8.5 0 1121 12z"/></svg>
-            <span id="playModalCommentCount">评论</span>
-          </button>
-          <button id="playModalLeaderboardBtn" type="button" onclick="togglePlayModalLeaderboard()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--gold-dim);">
-            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8m-4-4v4m-5-9a5 5 0 0010 0V5H7v7zm10-5h2a2 2 0 010 4h-2M7 7H5a2 2 0 000 4h2"/></svg>
-            <span>排行榜</span>
-          </button>
+        <div class="flex items-center flex-wrap gap-1.5 w-full md:w-auto shrink-0">
           <span id="playModalRoomBadge" class="hidden px-2 py-1 text-[11px] font-mono-tech font-medium rounded-lg border whitespace-nowrap shrink-0" style="background:rgba(66,99,72,0.12); border-color:rgba(66,99,72,0.32); color:#2D5A34;">联机中</span>
           <button id="playModalRemixBtn" onclick="remixCurrentModalItem()" class="px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink);"><span class="sm:hidden">改编</span><span class="hidden sm:inline">基于此作品改编</span></button>
           <button id="playModalFullscreenBtn" type="button" onclick="toggleElementFullscreen('marketPlayStage')" data-tip="全屏体验" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">
@@ -2440,11 +2430,26 @@
         </div>
       </div>
 
-      <!-- 可滚动主体：上方直接互动试玩 + 可展开全服排行榜 + 作品下方完整评论区 -->
+      <!-- 可滚动主体：上方直接互动试玩 + 下方点赞收藏评论栏 + 可展开全服排行榜 + 完整评论区 -->
       <div id="marketPlayScrollBody" class="flex-1 overflow-y-auto scroll-thin" style="background:var(--canvas-bg);">
         <div class="p-3 sm:p-4">
           <div id="marketPlayStage" class="relative w-full h-[58vh] min-h-[380px] max-h-[580px] rounded-xl border overflow-hidden shadow-sm" style="background:#FFFFFF; border-color:var(--hairline);">
             <iframe id="marketPlayFrame" title="作品游玩与使用" sandbox="allow-scripts allow-forms allow-modals allow-popups" class="w-full h-full border-0 bg-white"></iframe>
+          </div>
+          <!-- 预览下方互动栏：点赞 / 收藏 / 评论（移动端 3 等分无横滑） -->
+          <div id="playModalSocialBar" class="mt-3 grid grid-cols-3 sm:flex sm:items-center gap-2">
+            <button id="playModalLikeBtn" onclick="toggleCurrentModalLike()" class="px-3 py-2 sm:py-1.5 text-xs font-medium rounded-xl sm:rounded-lg border hover:brightness-95 inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap" style="background:#FFFFFF; border-color:var(--hairline-strong); color:#6B5E4E;">
+              <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-7-4.5-9-9a5.2 5.2 0 019-3.4A5.2 5.2 0 0121 12c-2 4.5-9 9-9 9z"/></svg>
+              <span id="playModalLikeCount">0</span>
+            </button>
+            <button id="playModalFavBtn" onclick="toggleCurrentModalFavorite()" class="px-3 py-2 sm:py-1.5 text-xs font-medium rounded-xl sm:rounded-lg border hover:brightness-95 inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap" style="background:#FFFFFF; border-color:var(--hairline-strong); color:#6B5E4E;">
+              <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5-4.7-4.6 6.5-.9L12 3z"/></svg>
+              <span id="playModalFavCount">0</span>
+            </button>
+            <button id="playModalCommentJumpBtn" onclick="scrollToModalComments()" class="px-3 py-2 sm:py-1.5 text-xs font-medium rounded-xl sm:rounded-lg border hover:brightness-95 inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap" style="background:#FFFFFF; border-color:var(--hairline-strong); color:var(--ink-secondary);">
+              <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12a8.5 8.5 0 01-12.5 7.5L3 21l1.5-5.2A8.5 8.5 0 1121 12z"/></svg>
+              <span id="playModalCommentCount">评论</span>
+            </button>
           </div>
           <!-- 作品专属云端全服排行榜抽屉（点击顶部「排行榜」原地展开） -->
           <div id="playModalLeaderboardPanel" class="hidden mt-3 rounded-xl border overflow-hidden" style="background:var(--surface); border-color:var(--hairline-strong);">
