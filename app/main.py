@@ -893,6 +893,7 @@ def _resolve_cover_pwa_assets(item: dict[str, Any] | None) -> dict[str, Any]:
             "apple_icon_url": None,
             "custom_png_path": None,
             "cover_svg_text": None,
+            "icon_version": "",
         }
     item_id = str(item.get("id") or "")
     accent = str(item.get("accent") or "#8C3B2B")
@@ -910,6 +911,7 @@ def _resolve_cover_pwa_assets(item: dict[str, Any] | None) -> dict[str, Any]:
                 "apple_icon_url": cover_url,
                 "custom_png_path": None,
                 "cover_svg_text": None,
+                "icon_version": "",
             }
         if lower.endswith(".png"):
             return {
@@ -920,6 +922,7 @@ def _resolve_cover_pwa_assets(item: dict[str, Any] | None) -> dict[str, Any]:
                 "apple_icon_url": cover_url,
                 "custom_png_path": None,
                 "cover_svg_text": None,
+                "icon_version": "",
             }
         if lower.endswith(".svg"):
             svg_path = (WEB_DIR / cover_url.lstrip("/")).resolve()
@@ -932,11 +935,18 @@ def _resolve_cover_pwa_assets(item: dict[str, Any] | None) -> dict[str, Any]:
                 "apple_icon_url": None,
                 "custom_png_path": None,
                 "cover_svg_text": svg_txt,
+                "icon_version": "",
             }
 
     # 2) 用户发布的自定义 SVG 封面 + 前端 Canvas 渲染保存的真实封面 PNG
     custom_png = market_mgr.get_cover_icon_png_path(item_id) if item_id else None
     svg_txt = market_mgr.get_cover_svg_text(item_id) if item_id else None
+    icon_ver = ""
+    if custom_png and custom_png.is_file():
+        try:
+            icon_ver = str(int(custom_png.stat().st_mtime))
+        except OSError:
+            icon_ver = "1"
     return {
         "accent": accent,
         "raster_cover_url": None,
@@ -945,6 +955,7 @@ def _resolve_cover_pwa_assets(item: dict[str, Any] | None) -> dict[str, Any]:
         "apple_icon_url": None,
         "custom_png_path": custom_png,
         "cover_svg_text": svg_txt,
+        "icon_version": icon_ver,
     }
 
 
@@ -1762,6 +1773,9 @@ def play_market_item(item_id: str) -> HTMLResponse:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     title = (item.get("title") if item else "") or extract_title_from_html(html, fallback="Delphi 作品")
     assets = _resolve_cover_pwa_assets(item)
+    apple_icon = assets["apple_icon_url"] or (
+        f"/market-play/{item_id}/icon-192.png?v={assets['icon_version']}" if assets["icon_version"] else None
+    )
     wrapped = inject_pwa_shell(
         _inject_keyboard_bridge(
             html,
@@ -1771,7 +1785,7 @@ def play_market_item(item_id: str) -> HTMLResponse:
         scope_prefix=f"/market-play/{item_id}",
         title=title,
         theme_color=assets["accent"],
-        apple_icon_url=assets["apple_icon_url"],
+        apple_icon_url=apple_icon,
         show_install_pill=True,
     )
     return HTMLResponse(wrapped, headers={"Cache-Control": "no-store"})
@@ -1799,11 +1813,12 @@ def serve_market_item_manifest(item_id: str) -> Response:
         raster_cover_url=assets["raster_cover_url"],
         raster_cover_mime=assets["raster_cover_mime"],
         prefer_svg_first=assets["prefer_svg_first"],
+        icon_version=assets["icon_version"],
     )
     return Response(
         content=json.dumps(manifest, ensure_ascii=False),
         media_type="application/manifest+json; charset=utf-8",
-        headers={"Cache-Control": "public, max-age=600"},
+        headers={"Cache-Control": "no-cache"},
     )
 
 
@@ -1836,7 +1851,7 @@ def serve_market_item_icon_png(item_id: str, size: int) -> Response:
     return Response(
         content=generate_pwa_icon_png(size=size, accent_hex=assets["accent"]),
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "no-cache"},
     )
 
 
@@ -2653,11 +2668,12 @@ def serve_published_manifest(project_id: str) -> Response:
         raster_cover_url=assets["raster_cover_url"],
         raster_cover_mime=assets["raster_cover_mime"],
         prefer_svg_first=assets["prefer_svg_first"],
+        icon_version=assets["icon_version"],
     )
     return Response(
         content=json.dumps(manifest, ensure_ascii=False),
         media_type="application/manifest+json; charset=utf-8",
-        headers={"Cache-Control": "public, max-age=600"},
+        headers={"Cache-Control": "no-cache"},
     )
 
 
@@ -2705,7 +2721,7 @@ def serve_published_icon_png(project_id: str, size: int) -> Response:
     return Response(
         content=generate_pwa_icon_png(size=size, accent_hex=assets["accent"]),
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "no-cache"},
     )
 
 

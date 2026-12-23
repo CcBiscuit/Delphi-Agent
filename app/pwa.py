@@ -199,12 +199,14 @@ def build_manifest(
     raster_cover_url: str | None = None,
     raster_cover_mime: str | None = None,
     prefer_svg_first: bool = False,
+    icon_version: str = "",
 ) -> dict[str, Any]:
     """构建符合 W3C Web App Manifest 规范的 JSON 字典，优先使用作品真实封面图作为应用图标。"""
     prefix = scope_prefix.rstrip("/")
     start_url = f"{prefix}/" if prefix else "/"
     scope = start_url
     icon_base = prefix if prefix else "/pwa"
+    ver_q = f"?v={re.sub(r'[^0-9A-Za-z_-]', '', icon_version)[:20]}" if icon_version else ""
     clean_title = (title or "Delphi 应用").strip()[:48]
     short_title = clean_title[:12]
 
@@ -222,7 +224,7 @@ def build_manifest(
     if prefer_svg_first:
         icons.append(
             {
-                "src": f"{icon_base}/icon.svg",
+                "src": f"{icon_base}/icon.svg{ver_q}",
                 "sizes": "any",
                 "type": "image/svg+xml",
                 "purpose": "any",
@@ -231,13 +233,13 @@ def build_manifest(
     icons.extend(
         [
             {
-                "src": f"{icon_base}/icon-512.png",
+                "src": f"{icon_base}/icon-512.png{ver_q}",
                 "sizes": "512x512",
                 "type": "image/png",
                 "purpose": "any maskable",
             },
             {
-                "src": f"{icon_base}/icon-192.png",
+                "src": f"{icon_base}/icon-192.png{ver_q}",
                 "sizes": "192x192",
                 "type": "image/png",
                 "purpose": "any maskable",
@@ -247,7 +249,7 @@ def build_manifest(
     if not prefer_svg_first:
         icons.append(
             {
-                "src": f"{icon_base}/icon.svg",
+                "src": f"{icon_base}/icon.svg{ver_q}",
                 "sizes": "any",
                 "type": "image/svg+xml",
                 "purpose": "any",
@@ -357,6 +359,7 @@ def inject_pwa_shell(
         '<meta name="mobile-web-app-capable" content="yes">'
         '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
         f'<meta name="apple-mobile-web-app-title" content="{safe_title}">'
+        f'<link rel="icon" href="{safe_apple_icon}">'
         f'<link rel="apple-touch-icon" href="{safe_apple_icon}">'
     )
 

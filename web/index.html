@@ -3879,11 +3879,11 @@
     // 6 页超精简羊皮纸教程（全面面向终端用户，无技术黑话）
     const TUTORIAL_PAGES = [
       { numeral: "αʹ", title: "连接 AI 服务", desc: "接入常用的 AI 模型密钥，Pythia 就可以随时为你创作作品。", tip: "点左下角设置图标即可完成配置；如已有默认服务可直接开始。", maxim: "« Ἀρχὴ ἥμισυ παντός »", maximZh: "良好的开端是成功的一半 · 柏拉图" },
-      { numeral: "βʹ", title: "说出你的想法", desc: "在首页直接描述想做的应用或小游戏；也可以进入专属创作区挑选灵感模板。", tip: "点左侧「市场」可以直接试玩社区作品，喜欢还能一键改编。", maxim: "« Μηδὲν ἄγαν »", maximZh: "凡事适度，恰如其分 · 德尔斐箴言" },
+      { numeral: "βʹ", title: "说出你的想法", desc: "在首页直接描述想做的应用或小游戏；也可以进入专属创作区挑选灵感模板。", tip: "点左侧「市场」可以直接游玩或使用社区作品（还支持双人联机），喜欢还能一键改编或安装成独立 App。", maxim: "« Μηδὲν ἄγαν »", maximZh: "凡事适度，恰如其分 · 德尔斐箴言" },
       { numeral: "γʹ", title: "灵感润色与模板", desc: "只写一句简单念头，点「润色输入」就能自动补全细节；也可以下滑挑模板开始。", tip: "点「填入需求」可按喜好继续调整，点「立即生成」立刻开做。", maxim: "« Τέχνη μακρά, βίος βραχύς »", maximZh: "技艺长存，人生短暂 · 希波克拉底" },
-      { numeral: "δʹ", title: "实时试玩与版本切换", desc: "右侧可直接体验成品，随时切换手机屏幕预览、查看源码或恢复到之前的版本。", tip: "每次改动都会自动留存历史版本，放心大胆尝试。", maxim: "« Ἐν ἀρχῇ ἦν ὁ λόγος »", maximZh: "言出成器 · 古希腊哲思" },
+      { numeral: "δʹ", title: "实时体验与版本切换", desc: "右侧可直接体验成品，随时切换手机屏幕预览、查看源码或恢复到之前的版本。", tip: "每次改动都会自动留存历史版本，放心大胆尝试。", maxim: "« Ἐν ἀρχῇ ἦν ὁ λόγος »", maximZh: "言出成器 · 古希腊哲思" },
       { numeral: "εʹ", title: "边聊边改，自动排错", desc: "不满意的地方直接和 Pythia 说即可调整；若页面出现异常，点顶部「一键修复」即可处理。", tip: "开启「自动尝试修复」后，遇到问题会自动为你排查并修正。", maxim: "« Πάντα ῥεῖ »", maximZh: "万物皆流，迭代不止 · 赫拉克利特" },
-      { numeral: "ζʹ", title: "发布分享与上架市场", desc: "完成后点「发布」即可生成分享链接、上架到 Delphi 市场，或下载网页文件永久保存。", tip: "在左下角「设置 → 外观」中，可随时切换暗色主题或开关背景里的希腊柱廊纹路。", maxim: "« Γνῶθι σαυτόν »", maximZh: "认识你自己 · 德尔斐神庙铭文" }
+      { numeral: "ζʹ", title: "发布、安装 App 与下载源码", desc: "完成后点「发布」即可生成分享链接或上架市场；也能直接「安装应用」装到手机/电脑桌面（带专属封面图标、全屏离线可用），或「下载源码」导出单文件 .html 永久保存。", tip: "在市场打开任意作品也可直接点「安装应用」装到桌面（微信内请先在浏览器打开）；左下角「设置 → 外观」可切换暗色主题。", maxim: "« Γνῶθι σαυτόν »", maximZh: "认识你自己 · 德尔斐神庙铭文" }
     ];
 
     // 真实交互式多步骤引导（外框冷调亮银定位区域 + 内圈璀璨鎏金慢呼吸标出要点击的按钮，点中或跳过均真实同步页面状态，段末自动衔接下一页教程）
@@ -4064,8 +4064,11 @@
           clampTo: "#mainStage",
           padLeft: 28, padRight: 28, padTop: 14, padBottom: 24,
           numeral: "ζʹ",
-          title: "发布与上架市场",
-          steps: ["点击金框标出的「发布」，即可生成分享链接、一键安装桌面 App 或上架 Delphi 市场"]
+          title: "发布、安装 App 与下载源码",
+          steps: [
+            "点击金框标出的「发布」，即可生成分享链接或上架 Delphi 市场",
+            "左侧按钮可分开「安装为手机/桌面独立 App（离线可用）」或「下载源码 (.html)」到本地保存"
+          ]
         },
         {
           view: "workspace",
@@ -4842,7 +4845,7 @@
         if (!resp.ok) throw new Error(data.detail || "生成封面失败");
         showToast("已为你重新生成专属封面");
         if (data.item && data.item.cover_url) {
-          syncMarketCoverIconPng(itemId, data.item.cover_url);
+          await syncMarketCoverIconPng(itemId, data.item.cover_url);
         }
         loadMarketItems();
       } catch (err) {
@@ -4998,6 +5001,11 @@
         const itemData = await itemResp.json();
         currentModalMarketItem = itemData.item;
         syncPlayModalHeader();
+        if (currentModalMarketItem && currentModalMarketItem.is_mine && !currentModalMarketItem.has_icon_png && currentModalMarketItem.cover_url) {
+          syncMarketCoverIconPng(itemId, currentModalMarketItem.cover_url).then(() => {
+            if (currentModalMarketItem && currentModalMarketItem.id === itemId) currentModalMarketItem.has_icon_png = true;
+          }).catch(() => {});
+        }
         await loadMarketComments(itemId);
       } catch {
         closeMarketPlayModal();
@@ -8089,6 +8097,36 @@
         showToast("下载失败，请重试");
       }
     }
+
+    async function installCurrentProjectAsApp() {
+      if (!currentProjectId || !currentCode) { showToast("请先生成作品后再安装为独立 App"); return; }
+      const win = window.open("", "_blank");
+      try {
+        showToast("正在生成独立 App 安装页…", 1800);
+        const resp = await fetch(`/api/projects/${currentProjectId}/deploy`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "准备安装页失败");
+        const ex = data.existing_market_item;
+        if (ex && ex.id && ex.cover_url && !ex.has_icon_png) {
+          await syncMarketCoverIconPng(ex.id, ex.cover_url);
+        }
+        const base = data.public_url || data.local_url;
+        const targetUrl = base + (base.includes("?") ? "&install=1" : "?install=1");
+        if (win) {
+          win.location.href = targetUrl;
+        } else {
+          openDeployModal();
+          showToast("浏览器拦截了新窗口，请点击弹窗里的「安装独立 App」", 2800);
+        }
+      } catch (err) {
+        if (win) try { win.close(); } catch {}
+        showToast(err.message || "打开安装页失败");
+      }
+    }
     async function copyText(text) { await navigator.clipboard.writeText(text); showToast("链接已复制"); }
 
     // =========================================================
@@ -8508,6 +8546,23 @@
       }
     }
 
+    function _normalizeSvgSizeForCanvas(svgText) {
+      let s = String(svgText || "").trim();
+      if (!s.startsWith("<")) return s;
+      const mOpen = s.match(/<svg\b[^>]*>/i);
+      if (!mOpen) return s;
+      let tag = mOpen[0];
+      let w = 640, h = 360;
+      const vb = tag.match(/\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+      if (vb) {
+        const vw = parseFloat(vb[1]), vh = parseFloat(vb[2]);
+        if (vw > 0 && vh > 0) { w = Math.round(vw); h = Math.round(vh); }
+      }
+      if (!/\bwidth\s*=/i.test(tag)) tag = tag.replace(/<svg\b/i, `<svg width="${w}"`);
+      if (!/\bheight\s*=/i.test(tag)) tag = tag.replace(/<svg\b/i, `<svg height="${h}"`);
+      return tag + s.slice(mOpen[0].length);
+    }
+
     async function rasterizeCoverToSquarePng(coverSvgOrUrl) {
       if (!coverSvgOrUrl) return "";
       let blobUrl = "";
@@ -8515,15 +8570,24 @@
         let imgSrc = "";
         const raw = String(coverSvgOrUrl).trim();
         if (raw.startsWith("<")) {
-          const blob = new Blob([raw], { type: "image/svg+xml;charset=utf-8" });
+          const norm = _normalizeSvgSizeForCanvas(raw);
+          const blob = new Blob([norm], { type: "image/svg+xml;charset=utf-8" });
           blobUrl = URL.createObjectURL(blob);
           imgSrc = blobUrl;
         } else {
           const resp = await fetch(raw);
           if (!resp.ok) return "";
-          const blob = await resp.blob();
-          blobUrl = URL.createObjectURL(blob);
-          imgSrc = blobUrl;
+          const ct = (resp.headers.get("content-type") || "").toLowerCase();
+          if (ct.includes("svg") || raw.toLowerCase().split("?")[0].endsWith(".svg")) {
+            const norm = _normalizeSvgSizeForCanvas(await resp.text());
+            const blob = new Blob([norm], { type: "image/svg+xml;charset=utf-8" });
+            blobUrl = URL.createObjectURL(blob);
+            imgSrc = blobUrl;
+          } else {
+            const blob = await resp.blob();
+            blobUrl = URL.createObjectURL(blob);
+            imgSrc = blobUrl;
+          }
         }
         const img = await new Promise((resolve, reject) => {
           const el = new Image();
@@ -8536,8 +8600,8 @@
         canvas.width = size;
         canvas.height = size;
         const ctx = canvas.getContext("2d");
-        const iw = img.naturalWidth || 800;
-        const ih = img.naturalHeight || 450;
+        const iw = img.naturalWidth || 640;
+        const ih = img.naturalHeight || 360;
         const side = Math.min(iw, ih);
         const sx = Math.max(0, (iw - side) / 2);
         const sy = Math.max(0, (ih - side) / 2);
@@ -8613,7 +8677,7 @@
             data.item.cover_source === "ai" ? "AI 定制封面" : (isUpd ? "已保留原封面" : "已生成作品封面")
           );
           if (!preIconPng) {
-            syncMarketCoverIconPng(data.item.id, data.item.cover_url);
+            await syncMarketCoverIconPng(data.item.id, data.item.cover_url);
           }
         }
         lastPublishedMarketItemId = data.item ? data.item.id : "";

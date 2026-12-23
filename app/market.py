@@ -768,6 +768,7 @@ class MarketManager:
             "liked": bool(user_id and user_id in likes),
             "favorited": bool(user_id and user_id in favs),
             "is_mine": bool(user_id and item.get("author_id") == user_id),
+            "has_icon_png": (self.covers_dir / f"{item['id']}_icon.png").is_file(),
             "play_url": f"/market-play/{item['id']}/",
             "visited_at": visited_at,
         }
