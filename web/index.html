@@ -1713,8 +1713,11 @@
             <button onclick="copyCode()" data-tip="复制代码" class="hidden md:inline-flex icon-btn !w-7 !h-7 !rounded-lg">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path stroke-linecap="round" stroke-linejoin="round" d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
             </button>
-            <button onclick="downloadCode()" data-tip="下载文件" class="hidden md:inline-flex icon-btn !w-7 !h-7 !rounded-lg">
-              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
+            <button onclick="downloadCode()" data-tip="下载源码 (.html)" class="hidden md:inline-flex icon-btn !w-7 !h-7 !rounded-lg">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7l-4 5 4 5M16 7l4 5-4 5M13.5 5l-3 14"/></svg>
+            </button>
+            <button onclick="installCurrentProjectAsApp()" data-tip="安装为独立 App（手机/桌面）" class="hidden sm:inline-flex icon-btn !w-7 !h-7 !rounded-lg">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.2"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 7v6m0 0l-2.5-2.5M12 13l2.5-2.5M9.5 17.5h5"/></svg>
             </button>
             <button id="topPublishBtn" onclick="openDeployModal()" class="ml-0.5 h-7 inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 text-xs font-medium rounded-xl transition hover:brightness-110 whitespace-nowrap shrink-0" style="background:var(--terracotta); color:#FFFDF9;">
               <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-5 5m5-5l5 5"/></svg>
@@ -2276,7 +2279,10 @@
           </button>
           <span id="playModalRoomBadge" class="hidden px-2 py-1 text-[11px] font-mono-tech font-medium rounded-lg border whitespace-nowrap shrink-0" style="background:rgba(66,99,72,0.12); border-color:rgba(66,99,72,0.32); color:#2D5A34;">联机中</span>
           <button id="playModalRemixBtn" onclick="remixCurrentModalItem()" class="px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink);"><span class="sm:hidden">改编</span><span class="hidden sm:inline">基于此作品改编</span></button>
-          <a id="playModalOpenTab" href="#" target="_blank" data-tip="独立窗口打开并可安装桌面 App" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">新窗口</a>
+          <a id="playModalOpenTab" href="#" target="_blank" data-tip="独立打开并安装为手机 / 桌面独立 App" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1 transition whitespace-nowrap shrink-0" style="border-color:rgba(140,59,43,0.34); color:var(--terracotta);">
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.2"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 7v6m0 0l-2.5-2.5M12 13l2.5-2.5M9.5 17.5h5"/></svg>
+            <span>安装应用</span>
+          </a>
           <button onclick="closeMarketPlayModal()" data-tip="关闭" class="hidden md:inline-flex icon-btn shrink-0">×</button>
         </div>
       </div>
@@ -4977,7 +4983,7 @@
 
       document.getElementById("playModalTitle").textContent = "加载作品中…";
       document.getElementById("playModalMeta").textContent = "";
-      document.getElementById("playModalOpenTab").href = `/market-play/${itemId}/`;
+      document.getElementById("playModalOpenTab").href = `/market-play/${itemId}/?install=1`;
       document.getElementById("marketPlayFrame").src = `/market-play/${itemId}/?t=${Date.now()}`;
       document.getElementById("marketPlayModal").classList.remove("hidden");
       document.getElementById("marketPlayScrollBody").scrollTop = 0;
@@ -8381,14 +8387,17 @@
               </div>
             ` : ""}
 
-            <!-- PWA 一键安装为独立桌面 / 手机 App -->
-            <div class="p-3.5 rounded-xl border space-y-2" style="background:var(--canvas-bg); border-color:rgba(196,154,72,0.38);">
-              <div class="flex items-center justify-between gap-2">
-                <div class="text-xs font-semibold" style="color:var(--ink);">安装为手机 / 桌面独立 App（PWA）</div>
-                <a href="${escapeHtml(data.public_url || data.local_url)}" target="_blank" class="shrink-0 px-2.5 py-1 text-[11px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap" style="background:var(--terracotta); color:#FFFDF9;">打开并安装</a>
+            <!-- 明确区分：安装独立 App（PWA） vs 下载 HTML 源码 -->
+            <div class="p-3.5 rounded-xl border space-y-2.5" style="background:var(--canvas-bg); border-color:rgba(196,154,72,0.38);">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="text-xs font-semibold" style="color:var(--ink);">安装应用 & 导出源码</div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" onclick="downloadCode()" class="px-2.5 py-1 text-[11px] font-medium rounded-lg border hover:opacity-85 transition whitespace-nowrap" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">下载源码 (.html)</button>
+                  <a href="${escapeHtml((data.public_url || data.local_url) + '?install=1')}" target="_blank" class="px-2.5 py-1 text-[11px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap" style="background:var(--terracotta); color:#FFFDF9;">安装独立 App</a>
+                </div>
               </div>
               <p class="text-[11px] leading-relaxed" style="color:var(--ink-secondary);">
-                已自动为本作品配好独立桌面图标与离线缓存：Android / 电脑浏览器打开后点右下角「安装到桌面」，iPhone Safari 点底部「分享 → 添加到主屏幕」，即可全屏启动、离线可用且保留记录。
+                <b>安装独立 App</b>：打开专属独立页并一键装到手机/电脑桌面（自动带作品封面图标、无地址栏全屏运行、断网可用）；<b>下载源码</b>：导出单个 <code>.html</code> 文件供备份或二次开发。
               </p>
             </div>
 
