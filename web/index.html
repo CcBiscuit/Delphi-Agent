@@ -9038,6 +9038,7 @@
       speedLines: [],
       popups: [],
       spawnTimer: 0,
+      goldCooldownCols: 0,
       isNewRecord: false,
       myRank: null,
       submitting: false,
@@ -9133,6 +9134,7 @@
       icarus.speedLines = [];
       icarus.popups = [];
       icarus.spawnTimer = 0.7;
+      icarus.goldCooldownCols = 2;
       icarus.isNewRecord = false;
       renderIcarusHud();
       if (autoStart) icarusFlap();
@@ -9417,16 +9419,22 @@
       };
       icarus.columns.push(col);
 
-      // 所有羽毛均在两根柱子之间的开放空域生成（绝不落在柱缝内），位置刁钻但保证玩家可够到；取消回血羽毛
+      // 所有羽毛均在两根柱子之间的开放空域生成（绝不落在柱缝内）；金羽最稀有（6% + 至少间隔 5 柱），黑白羽概率完全相同（各 11%）
+      if (icarus.goldCooldownCols > 0) icarus.goldCooldownCols -= 1;
       const colDist = Math.max(134, 178 - Math.min(40, icarus.score * 0.85));
       const openMidOffset = col.w + Math.max(46, Math.min(colDist - 54, colDist * (0.44 + Math.random() * 0.14)));
       const fx = col.x + openMidOffset;
       const gapMid = topH + gap / 2;
       const roll = Math.random();
       let kind = "";
-      if (icarus.dashTimer <= 0 && roll < 0.21) kind = "gold";
-      else if (roll < 0.44) kind = "white";
-      else if (roll < 0.66) kind = "black";
+      if (icarus.dashTimer <= 0 && icarus.goldCooldownCols <= 0 && roll < 0.06) {
+        kind = "gold";
+        icarus.goldCooldownCols = 5;
+      } else if (roll >= 0.06 && roll < 0.17) {
+        kind = "white";
+      } else if (roll >= 0.17 && roll < 0.28) {
+        kind = "black";
+      }
 
       if (kind) {
         let fy = gapMid;
