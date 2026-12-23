@@ -27,6 +27,8 @@ def _int_env(name: str, default: int) -> int:
 # 公网免费体验每日配额（0 表示不限；production 默认每人每日 5 次 / 全站每日 50 次；填写自有 API Key 完全不受限）
 FREE_DAILY_USER_LIMIT = _int_env("FREE_DAILY_USER_LIMIT", 5 if DELPHI_ENV == "production" else 0)
 FREE_DAILY_GLOBAL_LIMIT = _int_env("FREE_DAILY_GLOBAL_LIMIT", 50 if DELPHI_ENV == "production" else 0)
+# 可选：全站免费体验每日总 Token 硬上限（0 表示不限；例如设 1500000 即可彻底锁死每日成本红线）
+FREE_DAILY_GLOBAL_TOKENS = _int_env("FREE_DAILY_GLOBAL_TOKENS", 0)
 
 # 管理员邮箱白名单（逗号分隔，仅白名单内的注册账号可访问 /api/admin/* 与管理后台页面）
 ADMIN_EMAILS: set[str] = {
@@ -42,6 +44,11 @@ WEB_DIR = BASE_DIR / "web"
 DEFAULT_LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").strip()
 DEFAULT_LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 DEFAULT_LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat").strip()
+
+# 可选：大小模型分级路由（轻量辅助任务如封面 SVG 生成 / 提示词润色可指向免费或低价模型，未配时自动回退主力模型）
+AUX_LLM_BASE_URL = os.getenv("AUX_LLM_BASE_URL", "").strip()
+AUX_LLM_API_KEY = os.getenv("AUX_LLM_API_KEY", "").strip()
+AUX_LLM_MODEL = os.getenv("AUX_LLM_MODEL", "").strip()
 
 HOST = os.getenv("HOST", "0.0.0.0").strip()
 PORT = int(os.getenv("PORT", "8000"))
@@ -123,6 +130,29 @@ def resolve_llm_config(
         "api_key": custom_key or DEFAULT_LLM_API_KEY,
         "base_url": default_url,
         "model": resolved_model,
+    }
+
+
+def resolve_aux_llm_config(
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+) -> dict[str, str]:
+    """
+    轻量任务（封面 SVG / 润色）的模型路由解析：
+    - 若用户自带 BYOK（传了 custom api_key），尊重用户配置；
+    - 否则若服务端配置了 AUX_LLM_MODEL（及可选 AUX_LLM_API_KEY / AUX_LLM_BASE_URL），自动路由至轻量低价/免费模型；
+    - 未配置时无缝回退主力模型。
+    """
+    custom_key = (api_key or "").strip()
+    if custom_key or not AUX_LLM_MODEL:
+        return resolve_llm_config(api_key=api_key, base_url=base_url, model=model)
+    aux_url = (AUX_LLM_BASE_URL or DEFAULT_LLM_BASE_URL).rstrip("/")
+    aux_key = AUX_LLM_API_KEY or DEFAULT_LLM_API_KEY
+    return {
+        "api_key": aux_key,
+        "base_url": aux_url,
+        "model": AUX_LLM_MODEL,
     }
 
 

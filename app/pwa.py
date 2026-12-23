@@ -2,12 +2,14 @@
 Delphi 动态 PWA（Progressive Web App）打包模块。
 
 职责：
-1. 为平台本身以及每一个已发布作品（/published/{id}/）与市场作品（/market-play/{id}/）
-   动态生成独立的 manifest.webmanifest、离线优先回退 Service Worker（sw.js）与真实 PNG 应用图标；
-2. 零外部图像库依赖：使用标准库 zlib + struct 生成 192x192 / 512x512 抗锯齿圆角几何 Δ 徽标 PNG，
-   满足 Chrome/Edge 原生安装（beforeinstallprompt）与 iOS Safari「添加到主屏幕」（apple-touch-icon）规范；
-3. 向独立访问的发布页安全注入 PWA 元信息、Service Worker 注册与轻量可关闭的「安装到桌面」引导浮钮
-   （在 iframe 内预览/试玩时自动静默，不干扰工作台与沙箱隔离）。
+1. 优先沿用作品真实封面图作为手机/电脑桌面 App 图标：
+   - 预置精选作品的 .jpg 封面直接作为高清桌面图标；
+   - 用户发布作品的 AI/主题 SVG 封面：自动裁切为 1:1 居中正方形 SVG（/icon.svg）供现代浏览器直用，
+     同时支持接收并托管前端 Canvas 渲染的 512x512 像素级封面 PNG（{item_id}_icon.png），
+     让 iOS Safari / Android / Windows 桌面图标直接呈现作品真实封面而非千篇一律的三角形！
+   - 尚未发布封面的纯工作区项目：按项目标题首字与提取主题色动态生成专属 PNG/SVG 徽标。
+2. 零外部图像依赖生成 manifest.webmanifest 与网络优先+离线缓存 Service Worker（sw.js）。
+3. 向独立访问的发布页注入标准 PWA 元信息与可关闭的「安装到桌面」浮钮（iframe 内自动静默）。
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from typing import Any
 
 
 _HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
+_VIEWBOX_RE = re.compile(r'viewBox\s*=\s*["\']\s*([-\d.]+)[,\s]+([-\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)\s*["\']', re.I)
 
 
 def normalize_accent(color: str | None, default: str = "#8C3B2B") -> str:
@@ -52,25 +55,47 @@ def _dist_point_to_segment(px: float, py: float, ax: float, ay: float, bx: float
     return ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
 
 
+def make_square_svg_icon(cover_svg: str) -> str:
+    """将 16:9 封面 SVG 居中裁切为 1:1 正方形应用图标 SVG（保留全部原画视觉细节）。"""
+    text = (cover_svg or "").strip()
+    if not text or "<svg" not in text.lower():
+        return generate_pwa_icon_svg("#8C3B2B")
+    m = _VIEWBOX_RE.search(text)
+    if m:
+        vx, vy, vw, vh = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4))
+        if vw > 0 and vh > 0:
+            side = min(vw, vh)
+            cx = vx + vw * 0.5
+            cy = vy + vh * 0.5
+            nx = cx - side * 0.5
+            ny = cy - side * 0.5
+            square_vb = f'viewBox="{nx:.1f} {ny:.1f} {side:.1f} {side:.1f}"'
+            patched = _VIEWBOX_RE.sub(square_vb, text, count=1)
+            # 替换宽/高属性为 512x512 避免部分桌面环境按 16:9 拉伸
+            patched = re.sub(r'(<svg\b[^>]*?)\s+width="[^"]*"', r"\1", patched, count=1, flags=re.I)
+            patched = re.sub(r'(<svg\b[^>]*?)\s+height="[^"]*"', r"\1", patched, count=1, flags=re.I)
+            patched = re.sub(r"<svg\b", '<svg width="512" height="512" preserveAspectRatio="xMidYMid slice"', patched, count=1, flags=re.I)
+            return patched
+    return text
+
+
 @functools.lru_cache(maxsize=64)
 def generate_pwa_icon_png(size: int = 192, accent_hex: str = "#8C3B2B") -> bytes:
     """
-    纯标准库生成高清 PNG 应用图标（支持 192 / 512 等任意尺寸，内存 LRU 缓存）：
-    - 暖深玄武岩 + 作品主题色柔光渐变底（maskable 满幅安全区，兼容 Android 自适应裁切与 iOS 圆角）
-    - 中央古金圆环与 Delphi 开放式几何 Δ 徽记 + 核心星点
+    兜底纯标准库高清 PNG 图标（用于 Delphi 平台主图标或尚无封面图的未上架项目）：
+    - 暖深玄武岩 + 主题色柔光渐变底（maskable 满幅安全区）
+    - 中央古金圆环与 Delphi 几何 Δ 徽记
     """
     dim = max(64, min(512, int(size)))
     ar, ag, ab = _hex_to_rgb(accent_hex)
-    # 深玄武岩基色 (#1E1915) 与作品主题色柔和融合
     base_r, base_g, base_b = 30, 25, 21
     gold_r, gold_g, gold_b = 216, 178, 102
     ivory_r, ivory_g, ivory_b = 250, 244, 232
 
-    # 归一化坐标下的几何 Δ 顶点（留足 20% maskable 安全边距）
     top_x, top_y = 0.50, 0.24
     bl_x, bl_y = 0.27, 0.72
     br_x, br_y = 0.73, 0.72
-    bm_x, bm_y = 0.41, 0.72  # 开放底边左起点
+    bm_x, bm_y = 0.41, 0.72
     dot_x, dot_y = 0.50, 0.57
 
     stroke_gold = 0.024
@@ -85,10 +110,9 @@ def generate_pwa_icon_png(size: int = 192, accent_hex: str = "#8C3B2B") -> bytes
 
     for y in range(dim):
         ny = y * inv
-        rows.append(0)  # PNG filter type 0 (None)
+        rows.append(0)
         for x in range(dim):
             nx = x * inv
-            # 对角径向柔光背景
             dx_g = nx - 0.32
             dy_g = ny - 0.28
             rad = (dx_g * dx_g + dy_g * dy_g) ** 0.5
@@ -99,7 +123,6 @@ def generate_pwa_icon_png(size: int = 192, accent_hex: str = "#8C3B2B") -> bytes
             g = base_g * (1.0 - glow) + ag * glow
             b = base_b * (1.0 - glow) + ab * glow
 
-            # 外圈纤细古金光环
             cd = ((nx - 0.5) ** 2 + (ny - 0.5) ** 2) ** 0.5
             d_ring = abs(cd - ring_r)
             if d_ring < ring_w + aa:
@@ -108,7 +131,6 @@ def generate_pwa_icon_png(size: int = 192, accent_hex: str = "#8C3B2B") -> bytes
                 g = g * (1.0 - alpha) + gold_g * alpha
                 b = b * (1.0 - alpha) + gold_b * alpha
 
-            # 左斜边（古金细线）
             d_left = _dist_point_to_segment(nx, ny, top_x, top_y, bl_x, bl_y)
             if d_left < stroke_gold + aa:
                 alpha = max(0.0, min(1.0, (stroke_gold + aa - d_left) / (2.0 * aa)))
@@ -116,7 +138,6 @@ def generate_pwa_icon_png(size: int = 192, accent_hex: str = "#8C3B2B") -> bytes
                 g = g * (1.0 - alpha) + gold_g * alpha
                 b = b * (1.0 - alpha) + gold_b * alpha
 
-            # 右斜边 + 开放底边（象牙白主笔）
             d_right = _dist_point_to_segment(nx, ny, top_x, top_y, br_x, br_y)
             d_base = _dist_point_to_segment(nx, ny, br_x, br_y, bm_x, bm_y)
             d_main = d_right if d_right < d_base else d_base
@@ -126,7 +147,6 @@ def generate_pwa_icon_png(size: int = 192, accent_hex: str = "#8C3B2B") -> bytes
                 g = g * (1.0 - alpha) + ivory_g * alpha
                 b = b * (1.0 - alpha) + ivory_b * alpha
 
-            # 中心古金圆点
             d_dot = ((nx - dot_x) ** 2 + (ny - dot_y) ** 2) ** 0.5
             if d_dot < dot_r + aa:
                 alpha = max(0.0, min(1.0, (dot_r + aa - d_dot) / (2.0 * aa)))
@@ -138,7 +158,7 @@ def generate_pwa_icon_png(size: int = 192, accent_hex: str = "#8C3B2B") -> bytes
             rows.append(max(0, min(255, int(g + 0.5))))
             rows.append(max(0, min(255, int(b + 0.5))))
 
-    ihdr = struct.pack("!IIBBBBB", dim, dim, 8, 2, 0, 0, 0)  # 8-bit RGB
+    ihdr = struct.pack("!IIBBBBB", dim, dim, 8, 2, 0, 0, 0)
     idat = zlib.compress(bytes(rows), level=6)
     return (
         b"\x89PNG\r\n\x1a\n"
@@ -176,14 +196,64 @@ def build_manifest(
     description: str = "",
     theme_color: str = "#1E1915",
     background_color: str = "#FBF7EE",
+    raster_cover_url: str | None = None,
+    raster_cover_mime: str | None = None,
+    prefer_svg_first: bool = False,
 ) -> dict[str, Any]:
-    """构建符合 W3C Web App Manifest 规范的 JSON 字典。"""
+    """构建符合 W3C Web App Manifest 规范的 JSON 字典，优先使用作品真实封面图作为应用图标。"""
     prefix = scope_prefix.rstrip("/")
     start_url = f"{prefix}/" if prefix else "/"
     scope = start_url
     icon_base = prefix if prefix else "/pwa"
     clean_title = (title or "Delphi 应用").strip()[:48]
     short_title = clean_title[:12]
+
+    icons: list[dict[str, str]] = []
+    if raster_cover_url and raster_cover_mime:
+        # 真实光栅封面图（如预置精选作品的高清 .jpg 封面）直接作为首选应用图标
+        icons.append(
+            {
+                "src": raster_cover_url,
+                "sizes": "512x512",
+                "type": raster_cover_mime,
+                "purpose": "any",
+            }
+        )
+    if prefer_svg_first:
+        icons.append(
+            {
+                "src": f"{icon_base}/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any",
+            }
+        )
+    icons.extend(
+        [
+            {
+                "src": f"{icon_base}/icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any maskable",
+            },
+            {
+                "src": f"{icon_base}/icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any maskable",
+            },
+        ]
+    )
+    if not prefer_svg_first:
+        icons.append(
+            {
+                "src": f"{icon_base}/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any",
+            }
+        )
+
     return {
         "id": app_id or start_url,
         "name": clean_title,
@@ -195,26 +265,7 @@ def build_manifest(
         "orientation": "any",
         "background_color": background_color,
         "theme_color": normalize_accent(theme_color, default="#1E1915"),
-        "icons": [
-            {
-                "src": f"{icon_base}/icon-192.png",
-                "sizes": "192x192",
-                "type": "image/png",
-                "purpose": "any maskable",
-            },
-            {
-                "src": f"{icon_base}/icon-512.png",
-                "sizes": "512x512",
-                "type": "image/png",
-                "purpose": "any maskable",
-            },
-            {
-                "src": f"{icon_base}/icon.svg",
-                "sizes": "any",
-                "type": "image/svg+xml",
-                "purpose": "any",
-            },
-        ],
+        "icons": icons,
     }
 
 
@@ -250,7 +301,7 @@ self.addEventListener("fetch", (event) => {{
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/")) return;
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/")) return;
 
   event.respondWith(
     fetch(req)
@@ -282,6 +333,7 @@ def inject_pwa_shell(
     scope_prefix: str,
     title: str,
     theme_color: str = "#1E1915",
+    apple_icon_url: str | None = None,
     show_install_pill: bool = True,
 ) -> str:
     """
@@ -293,9 +345,10 @@ def inject_pwa_shell(
     scope = f"{prefix}/" if prefix else "/"
     manifest_url = f"{prefix}/manifest.webmanifest" if prefix else "/manifest.webmanifest"
     sw_url = f"{prefix}/sw.js" if prefix else "/sw.js"
-    icon_192 = f"{prefix}/icon-192.png" if prefix else "/pwa/icon-192.png"
+    icon_apple = apple_icon_url or (f"{prefix}/icon-192.png" if prefix else "/pwa/icon-192.png")
     safe_title = html_lib.escape((title or "Delphi 应用").strip()[:48], quote=True)
     safe_theme = normalize_accent(theme_color, default="#1E1915")
+    safe_apple_icon = html_lib.escape(icon_apple, quote=True)
 
     head_tags = (
         f'<link rel="manifest" href="{manifest_url}">'
@@ -304,7 +357,7 @@ def inject_pwa_shell(
         '<meta name="mobile-web-app-capable" content="yes">'
         '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
         f'<meta name="apple-mobile-web-app-title" content="{safe_title}">'
-        f'<link rel="apple-touch-icon" href="{icon_192}">'
+        f'<link rel="apple-touch-icon" href="{safe_apple_icon}">'
     )
 
     install_flag = "true" if show_install_pill else "false"

@@ -30,6 +30,13 @@ MODE_GUIDES = {
 - 必须具备完整游戏状态机：`开始画面 -> 进行中 -> 暂停 -> 结算（Game Over） -> 一键重开`。
 - 必须展示清晰 HUD：当前得分、最高分（写入 `localStorage`）、关键状态提示。
 - **双端操控必做**：桌面端支持键盘方向键/WASD/空格暂停（**必须同时判断 `e.code` 如 `KeyW/KeyA/KeyS/KeyD/ArrowUp` 与 `e.key`**，确保用户开着中文输入法也能正常操控，且暂停态按方向键可自动恢复）；移动端**必须**提供触控虚拟按钮或手势滑动操控，保证手机直接打开就能玩。
+- **平台全服排行榜与联机 SDK（`window.DelphiGame`）**：
+  - 凡是有计分/过关/竞速的小游戏，在结算或刷新最高分时可调用 `window.DelphiGame?.submitScore(score)` 自动上云端全服排行榜，调用 `await window.DelphiGame?.getLeaderboard()` 读取全服榜（务必用可选链 `?.` + `catch(()=>{})` 兼容离线打开）。
+  - 当用户明确要求**双人联机 / 跨设备在线对战 / 一起玩**（如双人联机五子棋、双人贪吃蛇对战、你画我猜）时，使用平台内置 `window.DelphiGame.room` 实时房间 SDK（无需自建后端）：
+    - `const info = await window.DelphiGame.room.create({ maxPlayers: 2 })` → 返回 `{ roomCode, playerIndex, isHost, players }`，向玩家醒目展示 4 位房间号供好友加入；
+    - `const info = await window.DelphiGame.room.join(code)` → 输入 4 位房间号加入好友房间；
+    - `window.DelphiGame.room.send(payload)` → 实时转发任意 JSON 动作/棋步/状态给同房对手；
+    - `window.DelphiGame.room.on("player_joined" | "player_left" | "game_msg" | "disconnected", handler)` → 监听对手加入、离开与消息，实现真实跨设备联机对战（同时保留「本地单人/同屏对战」模式作为无网兜底）。
 - 适当的粒子/动画/渐变配色会让游戏更有质感；音效如用 Web Audio API 合成，需在用户首次交互后触发并做好异常捕获。""",
     "app": """## 当前模式：📱 轻量 Web App / 工具
 - 注重信息架构与现代卡片式布局，移动端（390px 宽度）与桌面端都要排版舒适、无横向溢出。

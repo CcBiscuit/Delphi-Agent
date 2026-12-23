@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import json
 import os
@@ -45,7 +46,7 @@ function dir(x,y){if(over)return;if(!started){started=true;if(x===-1&&y===0)retu
 document.addEventListener('keydown',e=>{const c=e.code||'',k=e.key||'';if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space',' '].includes(c)||['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(k))e.preventDefault();if(c==='ArrowUp'||c==='KeyW'||k==='ArrowUp'||k==='w'||k==='W')dir(0,-1);else if(c==='ArrowDown'||c==='KeyS'||k==='ArrowDown'||k==='s'||k==='S')dir(0,1);else if(c==='ArrowLeft'||c==='KeyA'||k==='ArrowLeft'||k==='a'||k==='A')dir(-1,0);else if(c==='ArrowRight'||c==='KeyD'||k==='ArrowRight'||k==='d'||k==='D')dir(1,0);else if(c==='Space'||k===' '){if(over)init();else started=!started}});
 document.getElementById('rst').onclick=()=>{init();started=true};
 function step(){if(started&&!over){dx=nx;dy=ny;const h={x:snake[0].x+dx,y:snake[0].y+dy};
-if(h.x<0||h.y<0||h.x>=G||h.y>=G||snake.some(s=>s.x===h.x&&s.y===h.y)){over=true}else{snake.unshift(h);if(h.x===food.x&&h.y===food.y){score+=10;document.getElementById('sc').textContent=score;if(score>hi){hi=score;try{localStorage.setItem('delphi_seed_snake_hi',hi)}catch(_){}document.getElementById('hi').textContent=hi}spawn()}else snake.pop()}}
+if(h.x<0||h.y<0||h.x>=G||h.y>=G||snake.some(s=>s.x===h.x&&s.y===h.y)){over=true;if(score>0&&window.DelphiGame)window.DelphiGame.submitScore(score).catch(()=>{})}else{snake.unshift(h);if(h.x===food.x&&h.y===food.y){score+=10;document.getElementById('sc').textContent=score;if(score>hi){hi=score;try{localStorage.setItem('delphi_seed_snake_hi',hi)}catch(_){}document.getElementById('hi').textContent=hi;if(window.DelphiGame)window.DelphiGame.submitScore(score).catch(()=>{})}spawn()}else snake.pop()}}
 ctx.fillStyle='#0b0d14';ctx.fillRect(0,0,360,360);
 ctx.strokeStyle='#151a28';for(let i=0;i<=G;i++){ctx.beginPath();ctx.moveTo(i*S,0);ctx.lineTo(i*S,360);ctx.moveTo(0,i*S);ctx.lineTo(360,i*S);ctx.stroke()}
 ctx.fillStyle='#f4b942';ctx.beginPath();ctx.arc(food.x*S+10,food.y*S+10,7,0,Math.PI*2);ctx.fill();
@@ -72,7 +73,7 @@ let b,sc,sx,sy;
 function add(){const e=[];for(let r=0;r<4;r++)for(let c=0;c<4;c++)if(!b[r][c])e.push([r,c]);if(e.length){const[r,c]=e[Math.floor(Math.random()*e.length)];b[r][c]=Math.random()<.9?2:4}}
 function draw(){const g=document.getElementById('g');g.innerHTML='';b.flat().forEach(v=>{const d=document.createElement('div');d.className='cell';d.style.background=C[v]||'#2b221a';d.style.color=v>=8?'#fff':'#3a2e22';d.style.fontSize=v>=1000?'18px':'24px';d.textContent=v||'';g.appendChild(d)});document.getElementById('s').textContent=sc}
 function slide(row){let a=row.filter(Boolean);for(let i=0;i<a.length-1;i++)if(a[i]===a[i+1]){a[i]*=2;sc+=a[i];a.splice(i+1,1)}while(a.length<4)a.push(0);return a}
-function move(d){const old=JSON.stringify(b);for(let i=0;i<4;i++){if(d==='L')b[i]=slide(b[i]);if(d==='R')b[i]=slide([...b[i]].reverse()).reverse();if(d==='U'){const col=slide([0,1,2,3].map(r=>b[r][i]));col.forEach((v,r)=>b[r][i]=v)}if(d==='D'){const col=slide([3,2,1,0].map(r=>b[r][i])).reverse();col.forEach((v,r)=>b[r][i]=v)}}if(JSON.stringify(b)!==old){add();draw()}}
+function move(d){const old=JSON.stringify(b);for(let i=0;i<4;i++){if(d==='L')b[i]=slide(b[i]);if(d==='R')b[i]=slide([...b[i]].reverse()).reverse();if(d==='U'){const col=slide([0,1,2,3].map(r=>b[r][i]));col.forEach((v,r)=>b[r][i]=v)}if(d==='D'){const col=slide([3,2,1,0].map(r=>b[r][i])).reverse();col.forEach((v,r)=>b[r][i]=v)}}if(JSON.stringify(b)!==old){add();draw();if(sc>0&&window.DelphiGame){clearTimeout(window._dg2048T);window._dg2048T=setTimeout(()=>window.DelphiGame.submitScore(sc).catch(()=>{}),900)}}}
 function init(){b=Array.from({length:4},()=>[0,0,0,0]);sc=0;add();add();draw()}
 document.addEventListener('keydown',e=>{const m={ArrowLeft:'L',a:'L',ArrowRight:'R',d:'R',ArrowUp:'U',w:'U',ArrowDown:'D',s:'D'};if(m[e.key]){e.preventDefault();move(m[e.key])}});
 document.getElementById('g').addEventListener('touchstart',e=>{sx=e.touches[0].clientX;sy=e.touches[0].clientY});
@@ -570,6 +571,56 @@ class MarketManager:
         path = self.covers_dir / f"{clean_id}.svg"
         path.write_text(svg_content, encoding="utf-8")
         return f"/api/market/covers/{clean_id}.svg?v={int(time.time())}"
+
+    def save_cover_icon_png(self, item_id: str, data_url_or_b64: str) -> bool:
+        """校验并保存前端从封面 SVG 渲染出的 512x512 真实封面 PNG，用作 PWA 手机/电脑桌面图标。"""
+        clean_id = self._validate_id(item_id)
+        raw_str = (data_url_or_b64 or "").strip()
+        if not raw_str:
+            return False
+        if "," in raw_str and raw_str.lower().startswith("data:image/png;base64,"):
+            raw_str = raw_str.split(",", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(raw_str, validate=True)
+        except Exception:
+            return False
+        if len(raw_bytes) < 64 or len(raw_bytes) > 700 * 1024:
+            return False
+        if not raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            return False
+        self.covers_dir.mkdir(parents=True, exist_ok=True)
+        target = self.covers_dir / f"{clean_id}_icon.png"
+        tmp = target.with_suffix(".png.tmp")
+        tmp.write_bytes(raw_bytes)
+        os.replace(tmp, target)
+        return True
+
+    def get_cover_icon_png_path(self, item_id: str) -> Path | None:
+        try:
+            clean_id = self._validate_id(item_id)
+        except WorkspaceError:
+            return None
+        target = (self.covers_dir / f"{clean_id}_icon.png").resolve()
+        if target.parent == self.covers_dir.resolve() and target.is_file():
+            return target
+        return None
+
+    def get_cover_svg_text(self, item_id: str) -> str | None:
+        try:
+            clean_id = self._validate_id(item_id)
+        except WorkspaceError:
+            return None
+        target = (self.covers_dir / f"{clean_id}.svg").resolve()
+        if target.parent == self.covers_dir.resolve() and target.is_file():
+            return target.read_text(encoding="utf-8")
+        return None
+
+    def find_item_by_source_project(self, project_id: str) -> dict[str, Any] | None:
+        if not project_id:
+            return None
+        data = self._load()
+        item = next((it for it in data.get("items", []) if it.get("source_project_id") == project_id), None)
+        return dict(item) if item else None
 
     def get_cover_path(self, filename: str) -> Path:
         if not filename or not _COVER_FILENAME_RE.match(filename):

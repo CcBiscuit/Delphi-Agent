@@ -151,12 +151,13 @@ class DailyFreeQuotaManager:
                     return {
                         "date": today,
                         "global_used": max(0, int(data.get("global_used", 0) or 0)),
+                        "global_tokens": max(0, int(data.get("global_tokens", 0) or 0)),
                         "users": users if isinstance(users, dict) else {},
                         "ip_users": ip_users if isinstance(ip_users, dict) else {},
                     }
             except (json.JSONDecodeError, OSError, ValueError):
                 pass
-        return {"date": today, "global_used": 0, "users": {}, "ip_users": {}}
+        return {"date": today, "global_used": 0, "global_tokens": 0, "users": {}, "ip_users": {}}
 
     def _save(self, data: dict[str, Any]) -> None:
         self.root_dir.mkdir(parents=True, exist_ok=True)
@@ -172,13 +173,16 @@ class DailyFreeQuotaManager:
         *,
         user_limit: int,
         global_limit: int,
+        global_token_limit: int = 0,
     ) -> dict[str, Any]:
         users: dict[str, int] = data.get("users", {})
         user_used = max((int(users.get(k, 0) or 0) for k in identity_keys if k), default=0)
         global_used = int(data.get("global_used", 0) or 0)
-        enabled = user_limit > 0 or global_limit > 0
+        global_tokens = int(data.get("global_tokens", 0) or 0)
+        enabled = user_limit > 0 or global_limit > 0 or global_token_limit > 0
         user_remaining = max(0, user_limit - user_used) if user_limit > 0 else None
         global_remaining = max(0, global_limit - global_used) if global_limit > 0 else None
+        token_remaining = max(0, global_token_limit - global_tokens) if global_token_limit > 0 else None
         return {
             "enabled": enabled,
             "date": data.get("date", _today_cn()),
@@ -188,6 +192,9 @@ class DailyFreeQuotaManager:
             "global_limit": global_limit,
             "global_used": global_used,
             "global_remaining": global_remaining,
+            "global_token_limit": global_token_limit,
+            "global_tokens": global_tokens,
+            "global_tokens_remaining": token_remaining,
         }
 
     def get_status(
@@ -196,11 +203,18 @@ class DailyFreeQuotaManager:
         *,
         user_limit: int,
         global_limit: int,
+        global_token_limit: int = 0,
     ) -> dict[str, Any]:
         today = _today_cn()
         with self._lock:
             data = self._load(today)
-            return self._build_status(data, identity_keys, user_limit=user_limit, global_limit=global_limit)
+            return self._build_status(
+                data,
+                identity_keys,
+                user_limit=user_limit,
+                global_limit=global_limit,
+                global_token_limit=global_token_limit,
+            )
 
     def can_use(
         self,
@@ -208,15 +222,33 @@ class DailyFreeQuotaManager:
         *,
         user_limit: int,
         global_limit: int,
+        global_token_limit: int = 0,
     ) -> bool:
-        if user_limit <= 0 and global_limit <= 0:
+        if user_limit <= 0 and global_limit <= 0 and global_token_limit <= 0:
             return True
-        st = self.get_status(identity_keys, user_limit=user_limit, global_limit=global_limit)
+        st = self.get_status(
+            identity_keys,
+            user_limit=user_limit,
+            global_limit=global_limit,
+            global_token_limit=global_token_limit,
+        )
         if global_limit > 0 and st["global_used"] >= global_limit:
+            return False
+        if global_token_limit > 0 and st["global_tokens"] >= global_token_limit:
             return False
         if user_limit > 0 and st["user_used"] >= user_limit:
             return False
         return True
+
+    def add_free_tokens(self, tokens: int) -> None:
+        inc = max(0, int(tokens or 0))
+        if inc <= 0:
+            return
+        today = _today_cn()
+        with self._lock:
+            data = self._load(today)
+            data["global_tokens"] = int(data.get("global_tokens", 0) or 0) + inc
+            self._save(data)
 
     def check_and_consume(
         self,
@@ -224,25 +256,43 @@ class DailyFreeQuotaManager:
         *,
         user_limit: int,
         global_limit: int,
+        global_token_limit: int = 0,
     ) -> tuple[bool, str, dict[str, Any]]:
         today = _today_cn()
         clean_keys = [k for k in dict.fromkeys(identity_keys) if k]
         with self._lock:
             data = self._load(today)
-            if user_limit <= 0 and global_limit <= 0:
-                return True, "", self._build_status(data, clean_keys, user_limit=user_limit, global_limit=global_limit)
+            if user_limit <= 0 and global_limit <= 0 and global_token_limit <= 0:
+                return True, "", self._build_status(
+                    data,
+                    clean_keys,
+                    user_limit=user_limit,
+                    global_limit=global_limit,
+                    global_token_limit=global_token_limit,
+                )
 
             users: dict[str, int] = data.setdefault("users", {})
             global_used = int(data.get("global_used", 0) or 0)
+            global_tokens = int(data.get("global_tokens", 0) or 0)
             user_used = max((int(users.get(k, 0) or 0) for k in clean_keys), default=0)
 
             if global_limit > 0 and global_used >= global_limit:
                 msg = "今日全站免费体验额度已用完，请点击左下角设置图标，在「模型配置」中填入你自己的 API Key 继续无限创作。"
-                return False, msg, self._build_status(data, clean_keys, user_limit=user_limit, global_limit=global_limit)
+                return False, msg, self._build_status(
+                    data, clean_keys, user_limit=user_limit, global_limit=global_limit, global_token_limit=global_token_limit
+                )
+
+            if global_token_limit > 0 and global_tokens >= global_token_limit:
+                msg = "今日全站免费体验 Token 池已达保护上限，请点击左下角设置图标，在「模型配置」中填入你自己的 API Key 继续无限创作。"
+                return False, msg, self._build_status(
+                    data, clean_keys, user_limit=user_limit, global_limit=global_limit, global_token_limit=global_token_limit
+                )
 
             if user_limit > 0 and user_used >= user_limit:
                 msg = f"你今日的 {user_limit} 次免费体验额度已用完，请点击左下角设置图标，在「模型配置」中填入你自己的 API Key 继续无限创作。"
-                return False, msg, self._build_status(data, clean_keys, user_limit=user_limit, global_limit=global_limit)
+                return False, msg, self._build_status(
+                    data, clean_keys, user_limit=user_limit, global_limit=global_limit, global_token_limit=global_token_limit
+                )
 
             data["global_used"] = global_used + 1
             for k in clean_keys:
@@ -254,7 +304,9 @@ class DailyFreeQuotaManager:
                 ip_users = data.setdefault("ip_users", {})
                 ip_users[ip_k] = usr_k[4:]
             self._save(data)
-            return True, "", self._build_status(data, clean_keys, user_limit=user_limit, global_limit=global_limit)
+            return True, "", self._build_status(
+                data, clean_keys, user_limit=user_limit, global_limit=global_limit, global_token_limit=global_token_limit
+            )
 
     def get_admin_snapshot(self, *, user_limit: int, global_limit: int) -> dict[str, Any]:
         today = _today_cn()

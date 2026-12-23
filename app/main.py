@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, AsyncGenerator
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,6 +20,7 @@ from app.config import (
     DEFAULT_LLM_API_KEY,
     DEFAULT_LLM_MODEL,
     FREE_DAILY_GLOBAL_LIMIT,
+    FREE_DAILY_GLOBAL_TOKENS,
     FREE_DAILY_USER_LIMIT,
     GITHUB_BRANCH,
     GITHUB_OWNER,
@@ -32,10 +33,19 @@ from app.config import (
     is_admin_email,
     is_github_deploy_configured,
     is_safe_public_url,
+    resolve_aux_llm_config,
     resolve_llm_config,
 )
 from app.cover import generate_auto_cover_svg, sanitize_svg
 from app.deploy import publish_github_pages, publish_local
+from app.game_hub import (
+    GameLeaderboardManager,
+    GameRoomManager,
+    MAX_WS_PAYLOAD_BYTES,
+    generate_room_code,
+    sanitize_game_id,
+    sanitize_room_code,
+)
 from app.icarus import IcarusLeaderboardManager
 from app.market import MarketManager, get_seed_author_profile
 from app.pwa import (
@@ -45,6 +55,7 @@ from app.pwa import (
     generate_pwa_icon_png,
     generate_pwa_icon_svg,
     inject_pwa_shell,
+    make_square_svg_icon,
 )
 from app.usage import DailyFreeQuotaManager, UsageTracker
 from app.workspace import WorkspaceError, WorkspaceManager
@@ -158,11 +169,14 @@ free_quota_mgr = DailyFreeQuotaManager()
 market_mgr = MarketManager()
 auth_mgr = AuthManager()
 icarus_mgr = IcarusLeaderboardManager()
+game_lb_mgr = GameLeaderboardManager()
+game_room_mgr = GameRoomManager()
 coding_agent = CodingAgent(workspace_mgr, usage_tracker=usage_tracker)
 
 # 可在运行期或测试中读取/调整的每日免费体验限额
 free_daily_user_limit = FREE_DAILY_USER_LIMIT
 free_daily_global_limit = FREE_DAILY_GLOBAL_LIMIT
+free_daily_global_tokens = FREE_DAILY_GLOBAL_TOKENS
 
 
 def _free_quota_keys(request: Request, authorization: str | None) -> list[str]:
@@ -184,12 +198,13 @@ def _consume_free_quota_if_needed(
         return
     if not llm_config.get("api_key"):
         return
-    if free_daily_user_limit <= 0 and free_daily_global_limit <= 0:
+    if free_daily_user_limit <= 0 and free_daily_global_limit <= 0 and free_daily_global_tokens <= 0:
         return
     ok, msg, _ = free_quota_mgr.check_and_consume(
         _free_quota_keys(request, authorization),
         user_limit=free_daily_user_limit,
         global_limit=free_daily_global_limit,
+        global_token_limit=free_daily_global_tokens,
     )
     if not ok:
         raise HTTPException(status_code=429, detail=msg)
@@ -204,12 +219,13 @@ def _apply_cover_quota_guard(
     """封面生成若使用默认 Key 且免费额度已满，则优雅降级为免费主题矢量封面，避免阻断发布。"""
     if (x_llm_api_key or "").strip() or not llm_config.get("api_key"):
         return llm_config
-    if free_daily_user_limit <= 0 and free_daily_global_limit <= 0:
+    if free_daily_user_limit <= 0 and free_daily_global_limit <= 0 and free_daily_global_tokens <= 0:
         return llm_config
     if not free_quota_mgr.can_use(
         _free_quota_keys(request, authorization),
         user_limit=free_daily_user_limit,
         global_limit=free_daily_global_limit,
+        global_token_limit=free_daily_global_tokens,
     ):
         return {**llm_config, "api_key": ""}
     return llm_config
@@ -255,8 +271,20 @@ class MarketPublishRequest(BaseModel):
     tag: str = Field(default="原创", max_length=16)
     cover_svg: str | None = None
     cover_source: str = Field(default="")
+    cover_icon_png: str | None = None
     target_item_id: str | None = Field(default=None, max_length=64)
     publish_as_new: bool = False
+
+
+class GameScoreSubmitRequest(BaseModel):
+    score: float
+    player_name: str = Field(default="", max_length=32)
+    lower_is_better: bool = False
+    meta: dict[str, Any] | None = None
+
+
+class MarketCoverIconRequest(BaseModel):
+    icon_png: str = Field(..., min_length=64, max_length=980_000)
 
 
 class DirectMessageSendRequest(BaseModel):
@@ -497,16 +525,149 @@ def _inject_script_into_html(html: str, script_tag: str) -> str:
     return script_tag + "\n" + html
 
 
-def _inject_keyboard_bridge(html: str) -> str:
-    """在市场试玩 iframe 中注入键盘焦点锁定与按键转发桥，确保 WASD/方向键开箱即用。"""
+def _build_delphi_game_sdk_script(game_id: str) -> str:
+    """
+    构建平台级 window.DelphiGame 安全 SDK：
+    - 在受限沙箱 iframe（无 allow-same-origin）中自动走 window.parent.postMessage 代理，零安全妥协；
+    - 在独立打开的新标签页或已安装的 PWA 中自动直连同源 /api/games 与 /ws/game，支持跨设备联机与全服榜单。
+    """
+    gid_js = json.dumps(game_id)
+    return (
+        "<script>\n(function(){\n"
+        f"  var GAME_ID = {gid_js};\n"
+        "  var inFrame = false;\n"
+        "  try { inFrame = window.self !== window.top; } catch (e) { inFrame = true; }\n"
+        "  var pending = Object.create(null);\n"
+        "  var seq = 0;\n"
+        "  var listeners = Object.create(null);\n"
+        "  var activeWs = null;\n"
+        "  var activeRoom = null;\n"
+        "  function emit(ev, data){\n"
+        "    var list = listeners[ev];\n"
+        "    if (!list) return;\n"
+        "    for (var i = 0; i < list.length; i++) { try { list[i](data); } catch(e){} }\n"
+        "  }\n"
+        "  function callParent(action, payload){\n"
+        "    return new Promise(function(resolve, reject){\n"
+        "      var id = 'dg_' + (++seq) + '_' + Date.now();\n"
+        "      var timer = setTimeout(function(){ delete pending[id]; reject(new Error('DelphiGame 请求超时')); }, 12000);\n"
+        "      pending[id] = { resolve: function(v){ clearTimeout(timer); resolve(v); }, reject: function(e){ clearTimeout(timer); reject(e); } };\n"
+        "      try { window.parent.postMessage({ type: 'DELPHI_GAME_REQ', reqId: id, gameId: GAME_ID, action: action, payload: payload || {} }, '*'); } catch(err){\n"
+        "        clearTimeout(timer); delete pending[id]; reject(err);\n"
+        "      }\n"
+        "    });\n"
+        "  }\n"
+        "  if (inFrame) {\n"
+        "    window.addEventListener('message', function(ev){\n"
+        "      var d = ev && ev.data;\n"
+        "      if (!d || typeof d !== 'object') return;\n"
+        "      if (d.type === 'DELPHI_GAME_RES' && d.reqId && pending[d.reqId]) {\n"
+        "        var p = pending[d.reqId]; delete pending[d.reqId];\n"
+        "        if (d.ok) p.resolve(d.data); else p.reject(new Error(d.error || '请求失败'));\n"
+        "      } else if (d.type === 'DELPHI_GAME_EVENT' && d.event) {\n"
+        "        if (d.event === 'room_joined') activeRoom = d.data;\n"
+        "        if (d.event === 'disconnected') activeRoom = null;\n"
+        "        emit(d.event, d.data);\n"
+        "      }\n"
+        "    });\n"
+        "  }\n"
+        "  function getStandaloneGuest(){\n"
+        "    var gid = '';\n"
+        "    try { gid = localStorage.getItem('delphi_guest_id') || ''; if (!gid) { gid = 'g_' + Math.random().toString(36).slice(2, 10); localStorage.setItem('delphi_guest_id', gid); } } catch(e){ gid = 'g_' + Math.random().toString(36).slice(2, 10); }\n"
+        "    var name = '旅人';\n"
+        "    try { var p = JSON.parse(localStorage.getItem('delphi_profile_v1') || '{}'); if (p && p.name) name = String(p.name).slice(0, 24); } catch(e){}\n"
+        "    var tok = '';\n"
+        "    try { tok = localStorage.getItem('delphi_auth_token_v1') || ''; } catch(e){}\n"
+        "    return { id: gid, name: name, token: tok };\n"
+        "  }\n"
+        "  function standaloneHeaders(){\n"
+        "    var u = getStandaloneGuest();\n"
+        "    var h = { 'Content-Type': 'application/json', 'X-Guest-Id': u.id };\n"
+        "    if (u.token) h['Authorization'] = 'Bearer ' + u.token;\n"
+        "    return h;\n"
+        "  }\n"
+        "  function openStandaloneRoom(roomCode, opts){\n"
+        "    return new Promise(function(resolve, reject){\n"
+        "      try { if (activeWs) { activeWs.close(); activeWs = null; } } catch(e){}\n"
+        "      var u = getStandaloneGuest();\n"
+        "      var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';\n"
+        "      var qs = new URLSearchParams({ player_id: u.id, player_name: (opts && opts.playerName) || u.name, max_players: String((opts && opts.maxPlayers) || 2) });\n"
+        "      if (u.token) qs.set('token', u.token);\n"
+        "      var ws = new WebSocket(proto + '//' + location.host + '/ws/game/' + encodeURIComponent(GAME_ID) + '/' + encodeURIComponent(roomCode) + '?' + qs.toString());\n"
+        "      activeWs = ws;\n"
+        "      var settled = false;\n"
+        "      ws.onmessage = function(ev){\n"
+        "        var msg; try { msg = JSON.parse(ev.data); } catch(e){ return; }\n"
+        "        if (msg.type === 'room_joined') {\n"
+        "          activeRoom = msg;\n"
+        "          emit('room_joined', msg);\n"
+        "          if (!settled) { settled = true; resolve(msg); }\n"
+        "        } else if (msg.type === 'error') {\n"
+        "          emit('error', msg);\n"
+        "          if (!settled) { settled = true; reject(new Error(msg.message || '房间连接失败')); }\n"
+        "        } else if (msg.type) {\n"
+        "          emit(msg.type, msg);\n"
+        "        }\n"
+        "      };\n"
+        "      ws.onerror = function(){ if (!settled) { settled = true; reject(new Error('联机连接失败')); } };\n"
+        "      ws.onclose = function(){ activeWs = null; activeRoom = null; emit('disconnected', {}); };\n"
+        "    });\n"
+        "  }\n"
+        "  window.DelphiGame = {\n"
+        "    gameId: GAME_ID,\n"
+        "    getUser: function(){\n"
+        "      if (inFrame) return callParent('getUser', {});\n"
+        "      var u = getStandaloneGuest();\n"
+        "      return Promise.resolve({ id: u.id, name: u.name, authenticated: Boolean(u.token) });\n"
+        "    },\n"
+        "    submitScore: function(score, opts){\n"
+        "      var body = { score: Number(score), lower_is_better: Boolean(opts && opts.lowerIsBetter), player_name: (opts && opts.playerName) || '', meta: (opts && opts.meta) || null };\n"
+        "      if (inFrame) return callParent('submitScore', body);\n"
+        "      return fetch('/api/games/' + encodeURIComponent(GAME_ID) + '/leaderboard', { method: 'POST', headers: standaloneHeaders(), body: JSON.stringify(body) }).then(function(r){ return r.json(); });\n"
+        "    },\n"
+        "    getLeaderboard: function(opts){\n"
+        "      var lower = Boolean(opts && opts.lowerIsBetter);\n"
+        "      if (inFrame) return callParent('getLeaderboard', { lower_is_better: lower });\n"
+        "      return fetch('/api/games/' + encodeURIComponent(GAME_ID) + '/leaderboard?lower_is_better=' + (lower ? '1' : '0'), { headers: standaloneHeaders() }).then(function(r){ return r.json(); });\n"
+        "    },\n"
+        "    room: {\n"
+        "      create: function(opts){ return inFrame ? callParent('roomCreate', opts || {}) : openStandaloneRoom('NEW', opts || {}); },\n"
+        "      join: function(code, opts){ return inFrame ? callParent('roomJoin', Object.assign({ roomCode: String(code || '').trim().toUpperCase() }, opts || {})) : openStandaloneRoom(String(code || '').trim().toUpperCase(), opts || {}); },\n"
+        "      send: function(payload, opts){\n"
+        "        if (inFrame) return callParent('roomSend', { payload: payload, toPlayerId: (opts && opts.toPlayerId) || '' });\n"
+        "        if (activeWs && activeWs.readyState === 1) { activeWs.send(JSON.stringify({ type: 'game_msg', payload: payload, to_player_id: (opts && opts.toPlayerId) || '' })); return Promise.resolve({ ok: true }); }\n"
+        "        return Promise.reject(new Error('尚未加入联机房间'));\n"
+        "      },\n"
+        "      leave: function(){\n"
+        "        if (inFrame) return callParent('roomLeave', {});\n"
+        "        try { if (activeWs) activeWs.close(); } catch(e){}\n"
+        "        activeWs = null; activeRoom = null; return Promise.resolve({ ok: true });\n"
+        "      },\n"
+        "      on: function(ev, fn){\n"
+        "        if (typeof fn !== 'function') return function(){};\n"
+        "        (listeners[ev] = listeners[ev] || []).push(fn);\n"
+        "        return function(){ listeners[ev] = (listeners[ev] || []).filter(function(f){ return f !== fn; }); };\n"
+        "      },\n"
+        "      getState: function(){ return activeRoom; }\n"
+        "    }\n"
+        "  };\n"
+        "})();\n</script>"
+    )
+
+
+def _inject_keyboard_bridge(html: str, game_id: str = "") -> str:
+    """在市场试玩 iframe 中注入键盘焦点锁定、按键转发桥与可选 window.DelphiGame SDK。"""
     bridge_script = "<script>\n(function(){\n" + _IFRAME_KEY_BRIDGE_JS + "})();\n</script>"
+    if game_id:
+        bridge_script = _build_delphi_game_sdk_script(game_id) + "\n" + bridge_script
     return _inject_script_into_html(html, bridge_script)
 
 
 def _inject_error_monitor(html: str, project_id: str) -> str:
-    """在实时预览页面中注入错误捕获脚本 + 键盘焦点/按键转发桥。"""
+    """在实时预览页面中注入错误捕获脚本 + 键盘焦点/按键转发桥 + window.DelphiGame SDK。"""
     monitor_script = (
-        "<script>\n"
+        _build_delphi_game_sdk_script(f"proj:{project_id}")
+        + "\n<script>\n"
         "(function(){\n"
         f"  var pid = {json.dumps(project_id)};\n"
         "  function report(msg){\n"
@@ -528,6 +689,72 @@ def _inject_error_monitor(html: str, project_id: str) -> str:
         "</script>"
     )
     return _inject_script_into_html(html, monitor_script)
+
+
+def _resolve_cover_pwa_assets(item: dict[str, Any] | None) -> dict[str, Any]:
+    """根据市场作品封面解析 PWA 桌面图标资产（优先使用作品真实 .jpg/.png 或渲染封面 PNG/SVG）。"""
+    if not item:
+        return {
+            "accent": "#8C3B2B",
+            "raster_cover_url": None,
+            "raster_cover_mime": None,
+            "prefer_svg_first": False,
+            "apple_icon_url": None,
+            "custom_png_path": None,
+            "cover_svg_text": None,
+        }
+    item_id = str(item.get("id") or "")
+    accent = str(item.get("accent") or "#8C3B2B")
+    cover_url = str(item.get("cover_url") or "").split("?", 1)[0].strip()
+
+    # 1) 内置预置作品的静态光栅封面（.jpg / .png / .webp）
+    if cover_url.startswith("/assets/covers/"):
+        lower = cover_url.lower()
+        if lower.endswith((".jpg", ".jpeg")):
+            return {
+                "accent": accent,
+                "raster_cover_url": cover_url,
+                "raster_cover_mime": "image/jpeg",
+                "prefer_svg_first": False,
+                "apple_icon_url": cover_url,
+                "custom_png_path": None,
+                "cover_svg_text": None,
+            }
+        if lower.endswith(".png"):
+            return {
+                "accent": accent,
+                "raster_cover_url": cover_url,
+                "raster_cover_mime": "image/png",
+                "prefer_svg_first": False,
+                "apple_icon_url": cover_url,
+                "custom_png_path": None,
+                "cover_svg_text": None,
+            }
+        if lower.endswith(".svg"):
+            svg_path = (WEB_DIR / cover_url.lstrip("/")).resolve()
+            svg_txt = svg_path.read_text(encoding="utf-8") if svg_path.is_file() else None
+            return {
+                "accent": accent,
+                "raster_cover_url": None,
+                "raster_cover_mime": None,
+                "prefer_svg_first": bool(svg_txt),
+                "apple_icon_url": None,
+                "custom_png_path": None,
+                "cover_svg_text": svg_txt,
+            }
+
+    # 2) 用户发布的自定义 SVG 封面 + 前端 Canvas 渲染保存的真实封面 PNG
+    custom_png = market_mgr.get_cover_icon_png_path(item_id) if item_id else None
+    svg_txt = market_mgr.get_cover_svg_text(item_id) if item_id else None
+    return {
+        "accent": accent,
+        "raster_cover_url": None,
+        "raster_cover_mime": None,
+        "prefer_svg_first": bool(svg_txt and not custom_png),
+        "apple_icon_url": None,
+        "custom_png_path": custom_png,
+        "cover_svg_text": svg_txt,
+    }
 
 
 def _sse_pack(event: dict[str, Any]) -> str:
@@ -990,7 +1217,7 @@ async def publish_to_market(
                     existing_has_cover = bool(ex_item.get("cover_url"))
 
         if not clean_cover and not (updating_existing and existing_has_cover):
-            llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+            llm_config = resolve_aux_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
             llm_config = _apply_cover_quota_guard(request, authorization, x_llm_api_key, llm_config)
             clean_cover, cover_source = await generate_auto_cover_svg(
                 title=(body.title or meta.get("title") or "未命名作品").strip(),
@@ -1018,6 +1245,8 @@ async def publish_to_market(
             target_item_id=body.target_item_id,
             publish_as_new=body.publish_as_new,
         )
+        if body.cover_icon_png:
+            market_mgr.save_cover_icon_png(item["id"], body.cover_icon_png)
         _hydrate_market_items([item])
         return {"ok": True, "item": item, "is_update": bool(item.get("is_update"))}
     except WorkspaceError as exc:
@@ -1060,6 +1289,28 @@ def edit_market_item_in_workspace(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/market/{item_id}/icon-png")
+def upload_market_cover_icon_png(
+    item_id: str,
+    body: MarketCoverIconRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """保存前端 Canvas 从作品真实封面 SVG 渲染出的 512x512 PNG 桌面图标（仅作者本人可写）。"""
+    user = _require_user(authorization)
+    try:
+        item = market_mgr.get_item(item_id, user_id=user["id"])
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not item.get("is_mine"):
+        raise HTTPException(status_code=403, detail="仅作品作者可更新桌面图标")
+    ok = market_mgr.save_cover_icon_png(item_id, body.icon_png)
+    if not ok:
+        raise HTTPException(status_code=400, detail="无效的 PNG 图标数据")
+    return {"ok": True}
 
 
 @app.post("/api/market/{item_id}/regenerate-cover")
@@ -1319,28 +1570,40 @@ def play_market_item(item_id: str) -> HTMLResponse:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     title = (item.get("title") if item else "") or extract_title_from_html(html, fallback="Delphi 作品")
-    accent = (item.get("accent") if item else "") or "#8C3B2B"
+    assets = _resolve_cover_pwa_assets(item)
     wrapped = inject_pwa_shell(
-        _inject_keyboard_bridge(html),
+        _inject_keyboard_bridge(html, game_id=f"market:{item_id}"),
         scope_prefix=f"/market-play/{item_id}",
         title=title,
-        theme_color=accent,
+        theme_color=assets["accent"],
+        apple_icon_url=assets["apple_icon_url"],
         show_install_pill=True,
     )
     return HTMLResponse(wrapped, headers={"Cache-Control": "no-store"})
 
 
+def _get_market_item_or_404(item_id: str) -> dict[str, Any]:
+    try:
+        return market_mgr.get_item(item_id)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="作品不存在") from exc
+
+
 @app.get("/market-play/{item_id}/manifest.webmanifest")
 def serve_market_item_manifest(item_id: str) -> Response:
-    item = market_mgr.get_item(item_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="作品不存在")
+    item = _get_market_item_or_404(item_id)
+    assets = _resolve_cover_pwa_assets(item)
     manifest = build_manifest(
         app_id=f"/market-play/{item_id}/",
         scope_prefix=f"/market-play/{item_id}",
         title=item.get("title") or "Delphi 作品",
         description=item.get("description") or "",
-        theme_color=item.get("accent") or "#1E1915",
+        theme_color=assets["accent"],
+        raster_cover_url=assets["raster_cover_url"],
+        raster_cover_mime=assets["raster_cover_mime"],
+        prefer_svg_first=assets["prefer_svg_first"],
     )
     return Response(
         content=json.dumps(manifest, ensure_ascii=False),
@@ -1351,8 +1614,7 @@ def serve_market_item_manifest(item_id: str) -> Response:
 
 @app.get("/market-play/{item_id}/sw.js")
 def serve_market_item_sw(item_id: str) -> Response:
-    if not market_mgr.get_item(item_id):
-        raise HTTPException(status_code=404, detail="作品不存在")
+    _get_market_item_or_404(item_id)
     js = build_service_worker_js(
         cache_name=f"delphi-pwa-mkt-{item_id}-v1",
         start_url=f"/market-play/{item_id}/",
@@ -1368,11 +1630,16 @@ def serve_market_item_sw(item_id: str) -> Response:
 def serve_market_item_icon_png(item_id: str, size: int) -> Response:
     if size not in {192, 512}:
         raise HTTPException(status_code=404, detail="Unsupported icon size")
-    item = market_mgr.get_item(item_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="作品不存在")
+    item = _get_market_item_or_404(item_id)
+    assets = _resolve_cover_pwa_assets(item)
+    if assets["custom_png_path"]:
+        return Response(
+            content=assets["custom_png_path"].read_bytes(),
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
     return Response(
-        content=generate_pwa_icon_png(size=size, accent_hex=item.get("accent") or "#8C3B2B"),
+        content=generate_pwa_icon_png(size=size, accent_hex=assets["accent"]),
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=86400"},
     )
@@ -1380,14 +1647,240 @@ def serve_market_item_icon_png(item_id: str, size: int) -> Response:
 
 @app.get("/market-play/{item_id}/icon.svg")
 def serve_market_item_icon_svg(item_id: str) -> Response:
-    item = market_mgr.get_item(item_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="作品不存在")
+    item = _get_market_item_or_404(item_id)
+    assets = _resolve_cover_pwa_assets(item)
+    svg_body = make_square_svg_icon(assets["cover_svg_text"]) if assets["cover_svg_text"] else generate_pwa_icon_svg(assets["accent"])
     return Response(
-        content=generate_pwa_icon_svg(item.get("accent") or "#8C3B2B"),
+        content=svg_body,
         media_type="image/svg+xml; charset=utf-8",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=3600"},
     )
+
+
+# ---------------------------------------------------------------------------
+# 平台级小游戏全服排行榜 & WebSocket 跨设备联机房间中枢
+# ---------------------------------------------------------------------------
+def _hydrate_game_leaderboard(game_id: str, player_id: str, lower_is_better: bool = False) -> dict[str, Any]:
+    raw = game_lb_mgr.get_leaderboard(game_id=game_id, player_id=player_id, limit=20, lower_is_better=lower_is_better)
+    uids = [e["player_id"] for e in raw.get("entries", []) if str(e.get("player_id", "")).startswith("usr_")]
+    if uids:
+        profiles = auth_mgr.get_public_profiles_map(uids)
+        raw = game_lb_mgr.get_leaderboard(
+            game_id=game_id,
+            player_id=player_id,
+            limit=20,
+            lower_is_better=lower_is_better,
+            profiles_map=profiles,
+        )
+    raw["room_stats"] = game_room_mgr.get_game_stats(game_id)
+    return raw
+
+
+@app.get("/api/games/{game_id}/leaderboard")
+def get_game_leaderboard(
+    game_id: str,
+    lower_is_better: int = 0,
+    authorization: str | None = Header(default=None),
+    x_guest_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _, actor_id = _resolve_actor(authorization, x_guest_id)
+    try:
+        clean_gid = sanitize_game_id(game_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _hydrate_game_leaderboard(clean_gid, actor_id or "", lower_is_better=bool(lower_is_better))
+
+
+@app.post("/api/games/{game_id}/leaderboard")
+def submit_game_leaderboard_score(
+    game_id: str,
+    body: GameScoreSubmitRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_guest_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user, actor_id = _resolve_actor(authorization, x_guest_id)
+    pid = (user["id"] if user else (actor_id or f"ip_{_client_ip(request)}")).strip()
+    _enforce_rate_limit("game_lb", pid, limit=30, window_seconds=60.0)
+    pname = (user["display_name"] if user else (body.player_name.strip() or f"旅人 {pid[-4:]}"))[:32]
+    pcolor = (user.get("avatar_color") if user else "#8C3B2B") or "#8C3B2B"
+    pavatar = (user.get("avatar_url") if user else "") or ""
+    try:
+        clean_gid = sanitize_game_id(game_id)
+        res = game_lb_mgr.submit_score(
+            game_id=clean_gid,
+            player_id=pid,
+            player_name=pname,
+            score=body.score,
+            avatar_color=pcolor,
+            avatar_url=pavatar,
+            lower_is_better=body.lower_is_better,
+            meta=body.meta,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    hydrated = _hydrate_game_leaderboard(clean_gid, pid, lower_is_better=body.lower_is_better)
+    hydrated["ok"] = True
+    hydrated["is_new_best"] = res.get("is_new_best", False)
+    hydrated["submitted_score"] = res.get("submitted_score")
+    return hydrated
+
+
+@app.get("/api/market/{item_id}/leaderboard")
+def get_market_game_leaderboard(
+    item_id: str,
+    lower_is_better: int = 0,
+    authorization: str | None = Header(default=None),
+    x_guest_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    return get_game_leaderboard(
+        f"market:{item_id}",
+        lower_is_better=lower_is_better,
+        authorization=authorization,
+        x_guest_id=x_guest_id,
+    )
+
+
+@app.post("/api/market/{item_id}/leaderboard")
+def submit_market_game_leaderboard(
+    item_id: str,
+    body: GameScoreSubmitRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_guest_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    return submit_game_leaderboard_score(
+        f"market:{item_id}",
+        body=body,
+        request=request,
+        authorization=authorization,
+        x_guest_id=x_guest_id,
+    )
+
+
+@app.websocket("/ws/game/{game_id}/{room_code}")
+async def game_multiplayer_ws(websocket: WebSocket, game_id: str, room_code: str) -> None:
+    await websocket.accept()
+    try:
+        clean_gid = sanitize_game_id(game_id)
+        raw_code = (room_code or "").strip().upper()
+        clean_code = generate_room_code(4) if raw_code == "NEW" else sanitize_room_code(raw_code)
+    except ValueError as exc:
+        await websocket.send_json({"type": "error", "message": str(exc)})
+        await websocket.close(code=1008)
+        return
+
+    token = (websocket.query_params.get("token") or "").strip()
+    user = auth_mgr.get_user_by_token(token) if token else None
+    player_id = (
+        user["id"]
+        if user
+        else (websocket.query_params.get("player_id") or "").strip()[:48]
+    )
+    player_name = (
+        user["display_name"]
+        if user
+        else (websocket.query_params.get("player_name") or "旅人").strip()[:24]
+    )
+    try:
+        max_players = int(websocket.query_params.get("max_players") or "2")
+    except ValueError:
+        max_players = 2
+
+    try:
+        room, peer = await game_room_mgr.join_room(
+            game_id=clean_gid,
+            room_code=clean_code,
+            player_id=player_id,
+            player_name=player_name,
+            websocket=websocket,
+            max_players=max_players,
+        )
+    except (ValueError, RuntimeError) as exc:
+        await websocket.send_json({"type": "error", "message": str(exc)})
+        await websocket.close(code=1008)
+        return
+
+    roster = room.roster()
+    await websocket.send_json(
+        {
+            "type": "room_joined",
+            "game_id": clean_gid,
+            "room_code": clean_code,
+            "player_id": peer.player_id,
+            "player_name": peer.player_name,
+            "player_index": peer.player_index,
+            "is_host": peer.is_host,
+            "max_players": room.max_players,
+            "players": roster,
+        }
+    )
+
+    others = await game_room_mgr.get_broadcast_targets(clean_gid, clean_code, exclude_player_id=peer.player_id)
+    join_evt = {
+        "type": "player_joined",
+        "room_code": clean_code,
+        "player": peer.public_info(),
+        "players": roster,
+    }
+    for ws_peer in others:
+        try:
+            await ws_peer.send_json(join_evt)
+        except Exception:
+            pass
+
+    try:
+        while True:
+            raw_text = await websocket.receive_text()
+            if len(raw_text.encode("utf-8")) > MAX_WS_PAYLOAD_BYTES:
+                await websocket.send_json({"type": "error", "message": "单条联机消息超过 16 KB 上限"})
+                continue
+            if not game_room_mgr.check_peer_rate_limit(peer):
+                await websocket.send_json({"type": "error", "message": "消息发送过快，请稍候"})
+                continue
+            try:
+                msg = json.loads(raw_text)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            mtype = str(msg.get("type") or "")
+            if mtype == "ping":
+                await websocket.send_json({"type": "pong", "ts": int(time.time() * 1000)})
+                continue
+            if mtype == "game_msg":
+                to_pid = str(msg.get("to_player_id") or "").strip()
+                targets = await game_room_mgr.get_broadcast_targets(
+                    clean_gid,
+                    clean_code,
+                    exclude_player_id=peer.player_id,
+                    only_player_id=to_pid,
+                )
+                relay = {
+                    "type": "game_msg",
+                    "room_code": clean_code,
+                    "from_player_id": peer.player_id,
+                    "from_player_index": peer.player_index,
+                    "from_name": peer.player_name,
+                    "payload": msg.get("payload"),
+                }
+                for ws_peer in targets:
+                    try:
+                        await ws_peer.send_json(relay)
+                    except Exception:
+                        pass
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        left_targets, left_evt = await game_room_mgr.leave_room(clean_gid, clean_code, peer.player_id)
+        if left_evt:
+            for ws_peer in left_targets:
+                try:
+                    await ws_peer.send_json(left_evt)
+                except Exception:
+                    pass
 
 
 # ---------------------------------------------------------------------------
@@ -1512,16 +2005,24 @@ async def chat_stream(
 
     llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
     _consume_free_quota_if_needed(request, authorization, x_llm_api_key, llm_config)
+    track_free_tokens = not (x_llm_api_key or "").strip() and bool(llm_config.get("api_key"))
+    before_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0) if track_free_tokens else 0
 
     async def event_gen() -> AsyncGenerator[str, None]:
-        async for evt in coding_agent.run_stream(
-            project_id=project_id,
-            user_message=body.message,
-            mode=body.mode,
-            llm_config=llm_config,
-            is_runtime_fix=False,
-        ):
-            yield _sse_pack(evt)
+        try:
+            async for evt in coding_agent.run_stream(
+                project_id=project_id,
+                user_message=body.message,
+                mode=body.mode,
+                llm_config=llm_config,
+                is_runtime_fix=False,
+            ):
+                yield _sse_pack(evt)
+        finally:
+            if track_free_tokens:
+                after_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0)
+                if after_tokens > before_tokens:
+                    free_quota_mgr.add_free_tokens(after_tokens - before_tokens)
 
     return StreamingResponse(
         event_gen(),
@@ -1547,16 +2048,24 @@ async def fix_runtime_stream(
 
     llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
     _consume_free_quota_if_needed(request, authorization, x_llm_api_key, llm_config)
+    track_free_tokens = not (x_llm_api_key or "").strip() and bool(llm_config.get("api_key"))
+    before_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0) if track_free_tokens else 0
 
     async def event_gen() -> AsyncGenerator[str, None]:
-        async for evt in coding_agent.run_stream(
-            project_id=project_id,
-            user_message=body.error_message,
-            mode=body.mode,
-            llm_config=llm_config,
-            is_runtime_fix=True,
-        ):
-            yield _sse_pack(evt)
+        try:
+            async for evt in coding_agent.run_stream(
+                project_id=project_id,
+                user_message=body.error_message,
+                mode=body.mode,
+                llm_config=llm_config,
+                is_runtime_fix=True,
+            ):
+                yield _sse_pack(evt)
+        finally:
+            if track_free_tokens:
+                after_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0)
+                if after_tokens > before_tokens:
+                    free_quota_mgr.add_free_tokens(after_tokens - before_tokens)
 
     return StreamingResponse(
         event_gen(),
@@ -1580,7 +2089,7 @@ async def polish_prompt(
     _enforce_rate_limit("polish", actor_id or _client_ip(request), limit=20, window_seconds=60.0)
     _ensure_project_access(project_id, authorization, x_guest_id)
 
-    llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+    llm_config = resolve_aux_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
     if not llm_config.get("base_url"):
         raise HTTPException(status_code=400, detail="非法的模型接口地址")
     _consume_free_quota_if_needed(request, authorization, x_llm_api_key, llm_config)
@@ -1842,18 +2351,23 @@ def serve_published(project_id: str) -> HTMLResponse:
             status_code=404,
             headers={"Cache-Control": "no-store"},
         )
-    # 发布版绝不注入任何调试监控脚本，仅附加轻量 PWA 清单与离线能力（独立打开可一键安装为手机/桌面 App）
+    # 发布版绝不注入任何调试监控脚本，仅附加轻量 PWA 清单、离线能力与平台 DelphiGame SDK（优先沿用市场封面作为桌面图标）
     raw_html = published_file.read_text(encoding="utf-8")
     try:
         meta = workspace_mgr.get_meta(project_id)
     except Exception:
         meta = {}
-    title = extract_title_from_html(raw_html, fallback=str(meta.get("title") or "Delphi 应用"))
+    linked_item = market_mgr.find_item_by_source_project(project_id)
+    assets = _resolve_cover_pwa_assets(linked_item)
+    title = (linked_item.get("title") if linked_item else "") or extract_title_from_html(raw_html, fallback=str(meta.get("title") or "Delphi 应用"))
+    gid = f"market:{linked_item['id']}" if linked_item else f"proj:{project_id}"
+    with_sdk = _inject_script_into_html(raw_html, _build_delphi_game_sdk_script(gid))
     wrapped = inject_pwa_shell(
-        raw_html,
+        with_sdk,
         scope_prefix=f"/published/{project_id}",
         title=title,
-        theme_color="#1E1915",
+        theme_color=assets["accent"],
+        apple_icon_url=assets["apple_icon_url"],
         show_install_pill=True,
     )
     return HTMLResponse(wrapped, headers={"Cache-Control": "no-store"})
@@ -1874,12 +2388,17 @@ def serve_published_manifest(project_id: str) -> Response:
         meta = workspace_mgr.get_meta(project_id)
     except Exception:
         meta = {}
-    title = extract_title_from_html(raw_html, fallback=str(meta.get("title") or "Delphi 应用"))
+    linked_item = market_mgr.find_item_by_source_project(project_id)
+    assets = _resolve_cover_pwa_assets(linked_item)
+    title = (linked_item.get("title") if linked_item else "") or extract_title_from_html(raw_html, fallback=str(meta.get("title") or "Delphi 应用"))
     manifest = build_manifest(
         app_id=f"/published/{project_id}/",
         scope_prefix=f"/published/{project_id}",
         title=title,
-        theme_color="#1E1915",
+        theme_color=assets["accent"],
+        raster_cover_url=assets["raster_cover_url"],
+        raster_cover_mime=assets["raster_cover_mime"],
+        prefer_svg_first=assets["prefer_svg_first"],
     )
     return Response(
         content=json.dumps(manifest, ensure_ascii=False),
@@ -1921,8 +2440,16 @@ def serve_published_icon_png(project_id: str, size: int) -> Response:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if published_file is None:
         raise HTTPException(status_code=404, detail="尚未发布")
+    linked_item = market_mgr.find_item_by_source_project(project_id)
+    assets = _resolve_cover_pwa_assets(linked_item)
+    if assets["custom_png_path"]:
+        return Response(
+            content=assets["custom_png_path"].read_bytes(),
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
     return Response(
-        content=generate_pwa_icon_png(size=size, accent_hex="#8C3B2B"),
+        content=generate_pwa_icon_png(size=size, accent_hex=assets["accent"]),
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=86400"},
     )
@@ -1938,10 +2465,13 @@ def serve_published_icon_svg(project_id: str) -> Response:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if published_file is None:
         raise HTTPException(status_code=404, detail="尚未发布")
+    linked_item = market_mgr.find_item_by_source_project(project_id)
+    assets = _resolve_cover_pwa_assets(linked_item)
+    svg_body = make_square_svg_icon(assets["cover_svg_text"]) if assets["cover_svg_text"] else generate_pwa_icon_svg(assets["accent"])
     return Response(
-        content=generate_pwa_icon_svg("#8C3B2B"),
+        content=svg_body,
         media_type="image/svg+xml; charset=utf-8",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=3600"},
     )
 
 

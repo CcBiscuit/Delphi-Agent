@@ -2269,17 +2269,37 @@
             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12a8.5 8.5 0 01-12.5 7.5L3 21l1.5-5.2A8.5 8.5 0 1121 12z"/></svg>
             <span id="playModalCommentCount">评论</span>
           </button>
+          <button id="playModalLeaderboardBtn" type="button" onclick="togglePlayModalLeaderboard()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--gold-dim);">
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8m-4-4v4m-5-9a5 5 0 0010 0V5H7v7zm10-5h2a2 2 0 010 4h-2M7 7H5a2 2 0 000 4h2"/></svg>
+            <span>排行榜</span>
+          </button>
+          <span id="playModalRoomBadge" class="hidden px-2 py-1 text-[11px] font-mono-tech font-medium rounded-lg border whitespace-nowrap shrink-0" style="background:rgba(66,99,72,0.12); border-color:rgba(66,99,72,0.32); color:#2D5A34;">联机中</span>
           <button id="playModalRemixBtn" onclick="remixCurrentModalItem()" class="px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink);"><span class="sm:hidden">改编</span><span class="hidden sm:inline">基于此作品改编</span></button>
-          <a id="playModalOpenTab" href="#" target="_blank" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">新窗口</a>
+          <a id="playModalOpenTab" href="#" target="_blank" data-tip="独立窗口打开并可安装桌面 App" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">新窗口</a>
           <button onclick="closeMarketPlayModal()" data-tip="关闭" class="hidden md:inline-flex icon-btn shrink-0">×</button>
         </div>
       </div>
 
-      <!-- 可滚动主体：上方直接互动试玩 + 作品下方完整评论区 -->
+      <!-- 可滚动主体：上方直接互动试玩 + 可展开全服排行榜 + 作品下方完整评论区 -->
       <div id="marketPlayScrollBody" class="flex-1 overflow-y-auto scroll-thin" style="background:var(--canvas-bg);">
         <div class="p-3 sm:p-4">
           <div class="w-full h-[54vh] min-h-[360px] max-h-[540px] rounded-xl border overflow-hidden shadow-sm" style="background:#FFFFFF; border-color:var(--hairline);">
             <iframe id="marketPlayFrame" title="作品试玩" sandbox="allow-scripts allow-forms allow-modals allow-popups" class="w-full h-full border-0 bg-white"></iframe>
+          </div>
+          <!-- 作品专属云端全服排行榜抽屉（点击顶部「排行榜」原地展开） -->
+          <div id="playModalLeaderboardPanel" class="hidden mt-3 rounded-xl border overflow-hidden" style="background:var(--surface); border-color:var(--hairline-strong);">
+            <div class="px-4 py-2.5 border-b flex items-center justify-between gap-2" style="background:var(--canvas-bg); border-color:var(--hairline);">
+              <div class="flex items-center gap-2 min-w-0">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="var(--gold-dim)" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8m-4-4v4m-5-9a5 5 0 0010 0V5H7v7zm10-5h2a2 2 0 010 4h-2M7 7H5a2 2 0 000 4h2"/></svg>
+                <span class="text-xs font-semibold" style="color:var(--ink);">全服排行榜</span>
+                <span id="playModalLbMeta" class="text-[11px] font-mono-tech truncate" style="color:var(--ink-muted);"></span>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" onclick="loadPlayModalLeaderboard()" class="px-2 py-1 text-[11px] rounded-md border hover:opacity-80 transition whitespace-nowrap" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">刷新</button>
+                <button type="button" onclick="togglePlayModalLeaderboard(false)" class="icon-btn !w-6 !h-6">×</button>
+              </div>
+            </div>
+            <div id="playModalLbList" class="max-h-60 overflow-y-auto scroll-thin divide-y px-3 py-1.5" style="border-color:var(--hairline);"></div>
           </div>
           <div id="playModalDescBar" class="mt-3 px-4 py-3 rounded-xl border flex flex-wrap items-center justify-between gap-3" style="background:#FFFFFF; border-color:var(--hairline);">
             <div class="flex items-center gap-3 min-w-0 flex-1">
@@ -4814,6 +4834,9 @@
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "生成封面失败");
         showToast("已为你重新生成专属封面");
+        if (data.item && data.item.cover_url) {
+          syncMarketCoverIconPng(itemId, data.item.cover_url);
+        }
         loadMarketItems();
       } catch (err) {
         showToast(err.message);
@@ -4979,8 +5002,75 @@
         .catch(() => {});
     }
 
+    let activeGameProxyWs = null;
+    let activeGameProxySource = null;
+
+    function closeActiveGameProxyWs() {
+      if (activeGameProxyWs) {
+        try { activeGameProxyWs.close(); } catch {}
+        activeGameProxyWs = null;
+      }
+      activeGameProxySource = null;
+      const badge = document.getElementById("playModalRoomBadge");
+      if (badge) badge.classList.add("hidden");
+    }
+
+    function togglePlayModalLeaderboard(forceState) {
+      const panel = document.getElementById("playModalLeaderboardPanel");
+      if (!panel) return;
+      const shouldOpen = typeof forceState === "boolean" ? forceState : panel.classList.contains("hidden");
+      panel.classList.toggle("hidden", !shouldOpen);
+      if (shouldOpen) loadPlayModalLeaderboard();
+    }
+
+    async function loadPlayModalLeaderboard() {
+      if (!currentModalMarketItemId) return;
+      const listEl = document.getElementById("playModalLbList");
+      const metaEl = document.getElementById("playModalLbMeta");
+      if (!listEl) return;
+      listEl.innerHTML = `<div class="py-5 text-center text-xs" style="color:var(--ink-muted);">正在加载全服榜…</div>`;
+      try {
+        const resp = await fetch(`/api/market/${encodeURIComponent(currentModalMarketItemId)}/leaderboard`);
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "加载失败");
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+        const parts = [`共 ${data.total_players || 0} 位玩家`];
+        if (data.my_best !== null && data.my_best !== undefined) {
+          parts.push(`我的最佳 ${data.my_best}${data.my_rank ? `（第 ${data.my_rank} 名）` : ""}`);
+        }
+        if (data.room_stats && data.room_stats.online_players > 0) {
+          parts.push(`${data.room_stats.online_players} 人联机中`);
+        }
+        if (metaEl) metaEl.textContent = "· " + parts.join(" · ");
+        if (!entries.length) {
+          listEl.innerHTML = `<div class="py-6 text-center text-xs" style="color:var(--ink-muted);">暂无上榜成绩，玩一局即可成为全服第一名！</div>`;
+          return;
+        }
+        listEl.innerHTML = entries.map(e => {
+          const rankColor = e.rank === 1 ? "#C49A48" : (e.rank === 2 ? "#8D939B" : (e.rank === 3 ? "#B07046" : "var(--ink-muted)"));
+          const hasImg = e.avatar_url && !e.avatar_url.startsWith("preset:");
+          const avBg = hasImg ? "#F5F2EB" : escapeHtml(e.avatar_color || "#8C3B2B");
+          const avInner = buildAvatarInnerHtml(e.player_name, e.avatar_color, e.avatar_url, false);
+          const canProfile = e.player_id && e.player_id.startsWith("usr_");
+          return `
+            <div class="py-2 flex items-center justify-between gap-2 text-xs" style="${e.is_me ? "background:rgba(196,154,72,0.08); border-radius:8px; padding-left:6px; padding-right:6px;" : ""}">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-5 text-center font-mono-tech font-bold shrink-0" style="color:${rankColor};">${e.rank}</span>
+                <div ${canProfile ? `data-uid="${escapeHtml(e.player_id)}" onclick="openCreatorProfileModal(this.dataset.uid)"` : ""} class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-semibold text-white overflow-hidden shrink-0 ${canProfile ? "cursor-pointer hover:opacity-85" : ""}" style="background:${avBg};">${avInner}</div>
+                <span class="truncate font-medium" style="color:var(--ink);">${escapeHtml(e.player_name)}${e.is_me ? ` <span class="text-[10px] px-1 py-0.5 rounded" style="background:var(--terracotta-soft); color:var(--terracotta);">我</span>` : ""}</span>
+              </div>
+              <span class="font-mono-tech font-semibold shrink-0" style="color:var(--terracotta);">${escapeHtml(String(e.score))}</span>
+            </div>`;
+        }).join("");
+      } catch (err) {
+        listEl.innerHTML = `<div class="py-5 text-center text-xs" style="color:var(--cinnabar);">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
     function closeMarketPlayModal() {
+      closeActiveGameProxyWs();
       document.getElementById("marketPlayModal").classList.add("hidden");
+      document.getElementById("playModalLeaderboardPanel")?.classList.add("hidden");
       document.getElementById("marketPlayFrame").src = "about:blank";
       currentModalMarketItemId = null;
       currentModalMarketItem = null;
@@ -7746,11 +7836,23 @@
     function hideErrorBanner() { document.getElementById("errorBanner").classList.add("hidden"); }
 
     window.addEventListener("message", event => {
-      const frame = document.getElementById("previewFrame");
-      // 严格校验消息来源仅限当前实时预览 iframe，防止第三方页面伪造报错触发自动修复
-      if (!frame || !frame.contentWindow || event.source !== frame.contentWindow) return;
+      const previewFrame = document.getElementById("previewFrame");
+      const marketFrame = document.getElementById("marketPlayFrame");
+      const isFromPreview = Boolean(previewFrame && previewFrame.contentWindow && event.source === previewFrame.contentWindow);
+      const isFromMarket = Boolean(marketFrame && marketFrame.contentWindow && event.source === marketFrame.contentWindow);
+      // 严格校验消息来源仅限受控沙箱 iframe，杜绝第三方页面伪造消息
+      if (!isFromPreview && !isFromMarket) return;
       const data = event.data;
-      if (!data || data.type !== "PREVIEW_RUNTIME_ERROR") return;
+      if (!data || typeof data !== "object") return;
+
+      // 1) 平台级 window.DelphiGame 安全代理通道（排行榜 + WebSocket 跨设备联机房间）
+      if (data.type === "DELPHI_GAME_REQ" && data.reqId && data.action) {
+        handleDelphiGameBridgeRequest(event.source, isFromMarket, data);
+        return;
+      }
+
+      // 2) 仅实时预览 iframe 允许上报运行时报错触发自动修复
+      if (!isFromPreview || data.type !== "PREVIEW_RUNTIME_ERROR") return;
       if (data.projectId && data.projectId !== currentProjectId) return;
       lastRuntimeError = data.message || "页面运行出现异常";
       document.getElementById("errorBannerText").textContent = lastRuntimeError;
@@ -7769,6 +7871,134 @@
         badge.classList.add("hidden");
       }
     });
+
+    async function handleDelphiGameBridgeRequest(sourceWin, isFromMarket, req) {
+      const reply = (ok, payloadOrErr) => {
+        try {
+          sourceWin.postMessage(
+            ok
+              ? { type: "DELPHI_GAME_RES", reqId: req.reqId, ok: true, data: payloadOrErr }
+              : { type: "DELPHI_GAME_RES", reqId: req.reqId, ok: false, error: String(payloadOrErr || "请求失败") },
+            "*"
+          );
+        } catch {}
+      };
+      const gameId = String(req.gameId || (isFromMarket && currentModalMarketItemId ? `market:${currentModalMarketItemId}` : (currentProjectId ? `proj:${currentProjectId}` : ""))).trim();
+      const p = getUserProfile();
+      const action = req.action;
+      const payload = req.payload || {};
+
+      try {
+        if (action === "getUser") {
+          reply(true, {
+            id: p.id,
+            name: p.name,
+            avatarColor: p.avatarColor,
+            avatarUrl: p.avatarUrl || "",
+            authenticated: Boolean(p.authenticated),
+          });
+          return;
+        }
+        if (!gameId) { reply(false, "缺少游戏标识"); return; }
+
+        if (action === "submitScore") {
+          const resp = await fetch(`/api/games/${encodeURIComponent(gameId)}/leaderboard`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              score: Number(payload.score),
+              player_name: payload.player_name || p.name,
+              lower_is_better: Boolean(payload.lower_is_better),
+              meta: payload.meta || null,
+            }),
+          });
+          const resData = await resp.json();
+          if (!resp.ok) throw new Error(resData.detail || "提交分数失败");
+          reply(true, resData);
+          if (isFromMarket && !document.getElementById("playModalLeaderboardPanel")?.classList.contains("hidden")) {
+            loadPlayModalLeaderboard();
+          }
+          return;
+        }
+
+        if (action === "getLeaderboard") {
+          const lower = payload.lower_is_better ? "1" : "0";
+          const resp = await fetch(`/api/games/${encodeURIComponent(gameId)}/leaderboard?lower_is_better=${lower}`);
+          const resData = await resp.json();
+          if (!resp.ok) throw new Error(resData.detail || "获取排行榜失败");
+          reply(true, resData);
+          return;
+        }
+
+        if (action === "roomCreate" || action === "roomJoin") {
+          closeActiveGameProxyWs();
+          const roomCode = action === "roomCreate" ? "NEW" : String(payload.roomCode || "").trim().toUpperCase();
+          if (!roomCode) { reply(false, "请输入 4 位房间号"); return; }
+          const proto = location.protocol === "https:" ? "wss:" : "ws:";
+          const qs = new URLSearchParams({
+            player_id: p.id,
+            player_name: payload.playerName || p.name,
+            max_players: String(payload.maxPlayers || 2),
+          });
+          const tok = getAuthToken();
+          if (tok) qs.set("token", tok);
+          const ws = new WebSocket(`${proto}//${location.host}/ws/game/${encodeURIComponent(gameId)}/${encodeURIComponent(roomCode)}?${qs.toString()}`);
+          activeGameProxyWs = ws;
+          activeGameProxySource = sourceWin;
+          let settled = false;
+          ws.onmessage = (ev) => {
+            let msg;
+            try { msg = JSON.parse(ev.data); } catch { return; }
+            if (msg.type === "room_joined") {
+              const badge = document.getElementById("playModalRoomBadge");
+              if (badge && isFromMarket) {
+                badge.textContent = `联机 · ${msg.room_code}`;
+                badge.classList.remove("hidden");
+              }
+              try { sourceWin.postMessage({ type: "DELPHI_GAME_EVENT", event: "room_joined", data: msg }, "*"); } catch {}
+              if (!settled) { settled = true; reply(true, msg); }
+            } else if (msg.type === "error") {
+              try { sourceWin.postMessage({ type: "DELPHI_GAME_EVENT", event: "error", data: msg }, "*"); } catch {}
+              if (!settled) { settled = true; reply(false, msg.message || "联机房间错误"); }
+            } else if (msg.type) {
+              try { sourceWin.postMessage({ type: "DELPHI_GAME_EVENT", event: msg.type, data: msg }, "*"); } catch {}
+            }
+          };
+          ws.onerror = () => {
+            if (!settled) { settled = true; reply(false, "联机服务连接失败"); }
+          };
+          ws.onclose = () => {
+            if (activeGameProxyWs === ws) closeActiveGameProxyWs();
+            try { sourceWin.postMessage({ type: "DELPHI_GAME_EVENT", event: "disconnected", data: {} }, "*"); } catch {}
+          };
+          return;
+        }
+
+        if (action === "roomSend") {
+          if (!activeGameProxyWs || activeGameProxyWs.readyState !== 1) {
+            reply(false, "尚未连接联机房间");
+            return;
+          }
+          activeGameProxyWs.send(JSON.stringify({
+            type: "game_msg",
+            payload: payload.payload,
+            to_player_id: payload.toPlayerId || "",
+          }));
+          reply(true, { ok: true });
+          return;
+        }
+
+        if (action === "roomLeave") {
+          closeActiveGameProxyWs();
+          reply(true, { ok: true });
+          return;
+        }
+
+        reply(false, "未知的 DelphiGame 操作");
+      } catch (err) {
+        reply(false, err && err.message ? err.message : "操作失败");
+      }
+    }
 
     async function copyCode() {
       if (!currentCode) { showToast("还没有可复制的代码"); return; }
@@ -8209,6 +8439,61 @@
       }
     }
 
+    async function rasterizeCoverToSquarePng(coverSvgOrUrl) {
+      if (!coverSvgOrUrl) return "";
+      let blobUrl = "";
+      try {
+        let imgSrc = "";
+        const raw = String(coverSvgOrUrl).trim();
+        if (raw.startsWith("<")) {
+          const blob = new Blob([raw], { type: "image/svg+xml;charset=utf-8" });
+          blobUrl = URL.createObjectURL(blob);
+          imgSrc = blobUrl;
+        } else {
+          const resp = await fetch(raw);
+          if (!resp.ok) return "";
+          const blob = await resp.blob();
+          blobUrl = URL.createObjectURL(blob);
+          imgSrc = blobUrl;
+        }
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = imgSrc;
+        });
+        const size = 512;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const iw = img.naturalWidth || 800;
+        const ih = img.naturalHeight || 450;
+        const side = Math.min(iw, ih);
+        const sx = Math.max(0, (iw - side) / 2);
+        const sy = Math.max(0, (ih - side) / 2);
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        return canvas.toDataURL("image/png");
+      } catch {
+        return "";
+      } finally {
+        if (blobUrl) { try { URL.revokeObjectURL(blobUrl); } catch {} }
+      }
+    }
+
+    async function syncMarketCoverIconPng(itemId, coverUrlOrSvg) {
+      if (!itemId || !coverUrlOrSvg) return;
+      const pngDataUrl = await rasterizeCoverToSquarePng(coverUrlOrSvg);
+      if (!pngDataUrl || !pngDataUrl.startsWith("data:image/png;base64,")) return;
+      try {
+        await fetch(`/api/market/${encodeURIComponent(itemId)}/icon-png`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ icon_png: pngDataUrl }),
+        });
+      } catch {}
+    }
+
     async function publishCurrentToMarket() {
       if (!currentProjectId) return;
       if (!requireAuthOrPrompt("上架作品到市场", () => publishCurrentToMarket())) return;
@@ -8223,6 +8508,7 @@
       btn.disabled = true;
       btn.textContent = targetItemId ? "更新中…" : (pendingPublishCoverSvg ? "上架中…" : "生成封面并上架…");
       try {
+        const preIconPng = pendingPublishCoverSvg ? await rasterizeCoverToSquarePng(pendingPublishCoverSvg) : "";
         const resp = await fetch("/api/market/publish", {
           method: "POST",
           headers: buildLLMHeaders(),
@@ -8236,6 +8522,7 @@
             tag: "原创",
             cover_svg: pendingPublishCoverSvg || null,
             cover_source: pendingPublishCoverSource || "",
+            cover_icon_png: preIconPng || null,
             target_item_id: targetItemId,
             publish_as_new: publishAsNew,
           }),
@@ -8256,6 +8543,9 @@
             data.item.cover_url,
             data.item.cover_source === "ai" ? "AI 定制封面" : (isUpd ? "已保留原封面" : "已生成作品封面")
           );
+          if (!preIconPng) {
+            syncMarketCoverIconPng(data.item.id, data.item.cover_url);
+          }
         }
         lastPublishedMarketItemId = data.item ? data.item.id : "";
         const viewBtn = document.getElementById("mktViewPublishedBtn");

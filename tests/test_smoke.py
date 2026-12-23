@@ -769,7 +769,86 @@ def run_all_tests() -> None:
         assert r_mkt_png.status_code == 200 and r_mkt_png.content.startswith(b"\x89PNG\r\n\x1a\n")
         print("[PASS] 19. 动态 PWA 自动打包（独立 Manifest / 离线 Service Worker / PNG 桌面图标）通过")
 
-        print("\n全部 19 项冒烟验收测试通过！")
+        # 20. 真实封面复用桌面图标 + 小游戏全服排行榜 + WebSocket 双人联机房间 + Token 硬上限/分级路由
+        import base64
+        from app.game_hub import GameLeaderboardManager, GameRoomManager
+        from app.pwa import generate_pwa_icon_png
+
+        orig_game_lb = app_main.game_lb_mgr
+        orig_game_room = app_main.game_room_mgr
+        app_main.game_lb_mgr = GameLeaderboardManager(tmp_dir)
+        app_main.game_room_mgr = GameRoomManager()
+        try:
+            # 20a) 预置精选作品的 .jpg 封面直接作为 PWA 图标；自定义作品上传封面 PNG 后同步到市场与发布页图标
+            r_seed_mf = client.get("/market-play/seed-neon-snake/manifest.webmanifest")
+            assert r_seed_mf.status_code == 200
+            assert r_seed_mf.json()["icons"][0]["src"].endswith("game-snake.jpg")
+            r_seed_html = client.get("/market-play/seed-neon-snake/")
+            assert r_seed_html.status_code == 200 and "window.DelphiGame" in r_seed_html.text and "game-snake.jpg" in r_seed_html.text
+
+            custom_png = generate_pwa_icon_png(128, "#3B6E5C")
+            b64_png = "data:image/png;base64," + base64.b64encode(custom_png).decode("ascii")
+            r_up_icon = client.post(
+                f"/api/market/{item_a['id']}/icon-png",
+                json={"icon_png": b64_png},
+                headers=alice_headers,
+            )
+            assert r_up_icon.status_code == 200
+            assert client.get(f"/market-play/{item_a['id']}/icon-192.png").content == custom_png
+            # 关联的 /published/{pid_fb}/ 自动沿用该市场作品的真实封面 PNG 与裁剪正方形封面 SVG
+            assert client.get(f"/published/{pid_fb}/icon-512.png").content == custom_png
+            r_pub_svg = client.get(f"/published/{pid_fb}/icon.svg")
+            assert r_pub_svg.status_code == 200 and 'preserveAspectRatio="xMidYMid slice"' in r_pub_svg.text
+
+            # 20b) 平台级小游戏全服排行榜（个人最佳保留 + 排名 + 头像水合）
+            r_s1 = client.post(
+                f"/api/market/{item_a['id']}/leaderboard",
+                json={"score": 180},
+                headers=alice_headers,
+            )
+            assert r_s1.status_code == 200 and r_s1.json()["is_new_best"] is True and r_s1.json()["my_rank"] == 1
+            r_s2 = client.post(
+                f"/api/market/{item_a['id']}/leaderboard",
+                json={"score": 260, "player_name": "挑战者游客"},
+                headers={"X-Guest-Id": "g_challenger"},
+            )
+            assert r_s2.status_code == 200 and r_s2.json()["my_rank"] == 1 and r_s2.json()["total_players"] == 2
+            r_lb = client.get(f"/api/market/{item_a['id']}/leaderboard", headers=alice_headers)
+            assert r_lb.status_code == 200 and r_lb.json()["my_rank"] == 2 and r_lb.json()["entries"][0]["score"] == 260
+
+            # 20c) 真实 WebSocket 双人联机房间（建房 -> 好友凭 4 位码加入 -> 实时状态转发 -> 房主断线自动迁移）
+            gid_ws = f"market:{item_a['id']}"
+            with client.websocket_connect(f"/ws/game/{gid_ws}/NEW?player_id=p1&player_name=Alice") as ws1:
+                joined1 = ws1.receive_json()
+                assert joined1["type"] == "room_joined" and joined1["is_host"] is True and joined1["player_index"] == 0
+                code = joined1["room_code"]
+                assert len(code) == 4
+                with client.websocket_connect(f"/ws/game/{gid_ws}/{code}?player_id=p2&player_name=Bob") as ws2:
+                    joined2 = ws2.receive_json()
+                    assert joined2["type"] == "room_joined" and joined2["is_host"] is False and joined2["player_index"] == 1
+                    p1_notice = ws1.receive_json()
+                    assert p1_notice["type"] == "player_joined" and len(p1_notice["players"]) == 2
+                    ws1.send_json({"type": "game_msg", "payload": {"move": [7, 7], "stone": "black"}})
+                    relayed = ws2.receive_json()
+                    assert relayed["type"] == "game_msg" and relayed["from_player_index"] == 0
+                    assert relayed["payload"] == {"move": [7, 7], "stone": "black"}
+                    ws1.close()
+                    left_evt = ws2.receive_json()
+                    assert left_evt["type"] == "player_left" and left_evt["new_host_id"] == "p2"
+
+            # 20d) 全站免费每日 Token 硬上限熔断校验
+            quota.reset()
+            quota.add_free_tokens(150000)
+            ok_tok, msg_tok, _ = quota.check_and_consume(
+                ["ip:127.0.0.1"], user_limit=5, global_limit=50, global_token_limit=100000
+            )
+            assert ok_tok is False and "Token" in msg_tok
+            print("[PASS] 20. 真实封面桌面图标、小游戏全服排行榜、WebSocket 双人联机与 Token 硬上限通过")
+        finally:
+            app_main.game_lb_mgr = orig_game_lb
+            app_main.game_room_mgr = orig_game_room
+
+        print("\n全部 20 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent
