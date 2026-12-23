@@ -8,8 +8,10 @@ BASE_CORE_RULES = """你是 **Delphi** 的全栈前端与 H5 小游戏开发助�
    - 可通过 CDN 引入 Tailwind CSS：`<script src="https://cdn.tailwindcss.com"></script>`。
    - 逻辑一律使用原生 Vanilla JS / Canvas 2D / SVG，禁止使用未打包的 JSX、TypeScript、`import` 外部 npm 包或需要后端服务器的接口。
    - 数据持久化一律使用 `localStorage`（并用 `try/catch` 包裹，兼容无痕模式）。
-3. **视觉与交互底线**：
+3. **视觉与双端自适应底线（PC + 移动端均舒适）**：
    - 必须包含 `<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">`。
+   - **桌面与手机双端自适应**：禁止只按手机窄屏写死布局或让画布超出屏幕出现丑陋纵向滚动条；使用 `min-height: 100dvh`、`min(90vw, 56vh, 420px)` 等自适应尺寸，宽屏桌面下充分利用横向空间（如左右分栏：左侧主画布/列表 + 右侧操作面板），窄屏手机下自动切为纵向堆叠。
+   - **双端交互适配**：小游戏在桌面端默认支持鼠标/键盘操控，移动端显示触控虚拟方向键/按钮（可用 `@media (hover: hover) and (pointer: fine)` 在纯键鼠电脑上自动隐藏多余的手机虚拟方向键，避免占屏）；软件类应用在电脑端支持回车提交、清晰宽屏卡片网格，手机端无横向溢出。
    - 界面干净现代、色彩和谐、层次分明，不要用丑陋的浏览器原生 `alert()` / `prompt()` / `confirm()`，改用页面内 Toast 或自定义弹窗。
    - 所有按钮和状态必须真实可交互，严禁留下空的占位按钮或假逻辑。
    - 避免未捕获异常：确保 DOM 元素绑定在 `DOMContentLoaded` 或脚本底部执行，检查空值。
@@ -80,7 +82,7 @@ CONTEXT_COMPACT_SYSTEM_PROMPT = """你是 Coding Agent 的上下文记忆压缩�
 def build_system_prompt(mode: str = "auto", has_existing_code: bool = False) -> str:
     mode_key = mode if mode in MODE_GUIDES else "auto"
     state_note = (
-        "\n## 当前项目状态\n工作区**已存在** `index.html`。请先评估是局部微调（优先 `read_file` + `patch_file`）还是整体重写（`write_file`）。"
+        "\n## 当前项目状态\n工作区**已存在** `index.html`。请先调用一次 `read_file` 完整了解现状，然后尽量将本次需求涉及的所有局部改动一次性合并到单个 `patch_file(edits=[{old_str, new_str}, ...])` 调用中提交，最后只调用一次 `validate_html`（切勿反复多次 `read_file` 拆成七八轮零碎修改）。仅在整体重构时才用 `write_file`。"
         if has_existing_code
         else "\n## 当前项目状态\n工作区目前为空，这是一个**全新项目**。请直接规划并调用 `write_file` 生成完整 `index.html`。"
     )

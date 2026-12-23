@@ -11,7 +11,9 @@ services:
       PORT: "8000"
       DELPHI_WORKSPACES_DIR: "/app/workspaces"
     ports:
-      - "${HOST_PORT:-8000}:8000"
+      # 默认仅绑定本机回环（配合下方 --profile https 的 Caddy 反代使用，杜绝公网绕过 HTTPS 直连 8000）
+      # 若不使用 Caddy 直接裸跑 HTTP 测试，可在 .env 中设 HOST_BIND=0.0.0.0
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-8000}:8000"
     volumes:
       - ./workspaces:/app/workspaces
     healthcheck:

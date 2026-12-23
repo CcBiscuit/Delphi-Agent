@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#241C16"/>
+      <stop offset="55%" stop-color="#35281D"/>
+      <stop offset="100%" stop-color="#1A1410"/>
+    </linearGradient>
+    <linearGradient id="board" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E7D3AD"/>
+      <stop offset="100%" stop-color="#C8A977"/>
+    </linearGradient>
+    <radialGradient id="blackStone" cx="35%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#5A534C"/>
+      <stop offset="45%" stop-color="#221E1B"/>
+      <stop offset="100%" stop-color="#0D0B09"/>
+    </radialGradient>
+    <radialGradient id="whiteStone" cx="35%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#EDE4D3"/>
+      <stop offset="100%" stop-color="#BFAF94"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E5BC68" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#E5BC68" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <circle cx="320" cy="180" r="195" fill="url(#glow)"/>
+  <!-- Subtle multiplayer pulse rings -->
+  <circle cx="118" cy="180" r="46" fill="none" stroke="#D8B266" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="4 5"/>
+  <circle cx="118" cy="180" r="70" fill="none" stroke="#D8B266" stroke-opacity="0.12" stroke-width="1"/>
+  <circle cx="522" cy="180" r="46" fill="none" stroke="#D8B266" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="4 5"/>
+  <circle cx="522" cy="180" r="70" fill="none" stroke="#D8B266" stroke-opacity="0.12" stroke-width="1"/>
+  <!-- Left & Right player stone badges -->
+  <circle cx="118" cy="180" r="22" fill="url(#blackStone)" stroke="#D8B266" stroke-width="2"/>
+  <circle cx="522" cy="180" r="22" fill="url(#whiteStone)" stroke="#D8B266" stroke-width="2"/>
+  <!-- Board -->
+  <rect x="190" y="48" width="260" height="264" rx="14" fill="url(#board)" stroke="#8F6E3D" stroke-width="3"/>
+  <g stroke="#6D5230" stroke-opacity="0.58" stroke-width="1.2">
+    <line x1="216" y1="74" x2="424" y2="74"/><line x1="216" y1="108" x2="424" y2="108"/>
+    <line x1="216" y1="142" x2="424" y2="142"/><line x1="216" y1="176" x2="424" y2="176"/>
+    <line x1="216" y1="210" x2="424" y2="210"/><line x1="216" y1="244" x2="424" y2="244"/>
+    <line x1="216" y1="278" x2="424" y2="278"/>
+    <line x1="216" y1="74" x2="216" y2="278"/><line x1="250" y1="74" x2="250" y2="278"/>
+    <line x1="284" y1="74" x2="284" y2="278"/><line x1="318" y1="74" x2="318" y2="278"/>
+    <line x1="352" y1="74" x2="352" y2="278"/><line x1="386" y1="74" x2="386" y2="278"/>
+    <line x1="420" y1="74" x2="420" y2="278"/>
+  </g>
+  <!-- Winning diagonal gold beam -->
+  <line x1="250" y1="108" x2="386" y2="244" stroke="#E8B955" stroke-width="5" stroke-linecap="round" stroke-opacity="0.72"/>
+  <!-- Stones -->
+  <circle cx="250" cy="108" r="13.5" fill="url(#blackStone)" stroke="#E8B955" stroke-width="1.6"/>
+  <circle cx="284" cy="142" r="13.5" fill="url(#blackStone)" stroke="#E8B955" stroke-width="1.6"/>
+  <circle cx="318" cy="176" r="13.5" fill="url(#blackStone)" stroke="#E8B955" stroke-width="1.8"/>
+  <circle cx="352" cy="210" r="13.5" fill="url(#blackStone)" stroke="#E8B955" stroke-width="1.6"/>
+  <circle cx="386" cy="244" r="13.5" fill="url(#blackStone)" stroke="#E8B955" stroke-width="1.6"/>
+  <circle cx="284" cy="108" r="13" fill="url(#whiteStone)"/>
+  <circle cx="352" cy="142" r="13" fill="url(#whiteStone)"/>
+  <circle cx="284" cy="210" r="13" fill="url(#whiteStone)"/>
+  <circle cx="318" cy="244" r="13" fill="url(#whiteStone)"/>
+  <circle cx="386" cy="176" r="13" fill="url(#whiteStone)"/>
+  <circle cx="250" cy="176" r="13" fill="url(#whiteStone)"/>
+</svg>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import threading
@@ -19,6 +20,7 @@ from app.auth import AuthError, AuthManager
 from app.config import (
     DEFAULT_LLM_API_KEY,
     DEFAULT_LLM_MODEL,
+    DELPHI_ENV,
     FREE_DAILY_GLOBAL_LIMIT,
     FREE_DAILY_GLOBAL_TOKENS,
     FREE_DAILY_USER_LIMIT,
@@ -61,7 +63,13 @@ from app.pwa import (
 from app.usage import DailyFreeQuotaManager, UsageTracker
 from app.workspace import WorkspaceError, WorkspaceManager
 
-app = FastAPI(title="Delphi · AI Coding Agent", version="0.5.0")
+app = FastAPI(
+    title="Delphi · AI Coding Agent",
+    version="0.5.0",
+    docs_url=None if DELPHI_ENV == "production" else "/docs",
+    redoc_url=None if DELPHI_ENV == "production" else "/redoc",
+    openapi_url=None if DELPHI_ENV == "production" else "/openapi.json",
+)
 
 _MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024  # 4 MB（满足 2MB Base64 头像上传，拦截超大请求体 DoS）
 
@@ -112,11 +120,54 @@ def _resolve_public_base_url(request: Request) -> tuple[str, bool]:
     return fallback, is_safe_public_url(fallback)
 
 
+_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_trusted_proxy_ip(host: str) -> bool:
+    """仅当直连 TCP 对端为本机回环或 Docker/RFC1918 内网反代（如 Caddy）时，才信任其透传的客户端 IP 头。"""
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host.strip())
+    except ValueError:
+        return False
+    return any(ip in net for net in _TRUSTED_PROXY_NETS)
+
+
+def _extract_client_ip(direct_host: str, headers: Any) -> str:
+    host = (direct_host or "").strip()[:64]
+    if _is_trusted_proxy_ip(host):
+        # 优先取 Caddy 通过 `header_up X-Real-IP {remote_host}` 强制覆写的真实来源 IP
+        real_ip = (headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip[:64]
+        # 若仅存在 X-Forwarded-For，取最右端非私网 IP（Caddy 将真实客户端追加在末尾，防止客户端伪造首段）
+        xff_raw = headers.get("x-forwarded-for") or ""
+        if xff_raw:
+            parts = [p.strip() for p in xff_raw.split(",") if p.strip()]
+            for candidate in reversed(parts):
+                if not _is_trusted_proxy_ip(candidate):
+                    return candidate[:64]
+            if parts:
+                return parts[-1][:64]
+    return host or "unknown"
+
+
 def _client_ip(request: Request) -> str:
-    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    if fwd:
-        return fwd[:64]
-    return (request.client.host if request.client else "") or "unknown"
+    direct = request.client.host if request.client else ""
+    return _extract_client_ip(direct, request.headers)
+
+
+def _ws_client_ip(websocket: WebSocket) -> str:
+    direct = websocket.client.host if websocket.client else ""
+    return _extract_client_ip(direct, websocket.headers)
 
 
 def _enforce_rate_limit(bucket: str, identity: str, limit: int, window_seconds: float = 60.0) -> None:
@@ -133,10 +184,16 @@ async def security_and_body_limit_middleware(request: Request, call_next):
                 return JSONResponse(status_code=413, content={"detail": "请求体超过大小限制（最大 4 MB）"})
         except ValueError:
             return JSONResponse(status_code=400, content={"detail": "非法的 Content-Length"})
+    elif request.method in {"POST", "PUT", "PATCH"} and "chunked" in (request.headers.get("transfer-encoding") or "").lower():
+        raw_body = await request.body()
+        if len(raw_body) > _MAX_REQUEST_BODY_BYTES:
+            return JSONResponse(status_code=413, content={"detail": "请求体超过大小限制（最大 4 MB）"})
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     path = request.url.path
+    if path.startswith("/assets/") and response.status_code == 200:
+        response.headers.setdefault("Cache-Control", "public, max-age=604800")
     if path == "/":
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault(
@@ -532,16 +589,19 @@ def _inject_script_into_html(html: str, script_tag: str) -> str:
     return script_tag + "\n" + html
 
 
-def _build_delphi_game_sdk_script(game_id: str) -> str:
+def _build_delphi_game_sdk_script(game_id: str, *, show_leaderboard_pill: bool = False) -> str:
     """
     构建平台级 window.DelphiGame 安全 SDK：
     - 在受限沙箱 iframe（无 allow-same-origin）中自动走 window.parent.postMessage 代理，零安全妥协；
-    - 在独立打开的新标签页或已安装的 PWA 中自动直连同源 /api/games 与 /ws/game，支持跨设备联机与全服榜单。
+    - 在独立打开的新标签页或已安装的 PWA 中自动直连同源 /api/games 与 /ws/game，支持跨设备联机与全服榜单；
+    - 独立窗口提交分数时提供轻量反馈提示与可展开全服榜浮钮，方便玩家实时查看成绩入榜。
     """
     gid_js = json.dumps(game_id)
+    pill_flag = "true" if show_leaderboard_pill else "false"
     return (
         "<script>\n(function(){\n"
         f"  var GAME_ID = {gid_js};\n"
+        f"  var SHOW_LB_PILL = {pill_flag};\n"
         "  var inFrame = false;\n"
         "  try { inFrame = window.self !== window.top; } catch (e) { inFrame = true; }\n"
         "  var pending = Object.create(null);\n"
@@ -580,7 +640,11 @@ def _build_delphi_game_sdk_script(game_id: str) -> str:
         "  }\n"
         "  function getStandaloneGuest(){\n"
         "    var gid = '';\n"
-        "    try { gid = localStorage.getItem('delphi_guest_id') || ''; if (!gid) { gid = 'g_' + Math.random().toString(36).slice(2, 10); localStorage.setItem('delphi_guest_id', gid); } } catch(e){ gid = 'g_' + Math.random().toString(36).slice(2, 10); }\n"
+        "    try {\n"
+        "      gid = localStorage.getItem('delphi_guest_id_v1') || localStorage.getItem('delphi_guest_id') || '';\n"
+        "      if (!gid) { gid = 'g_' + Math.random().toString(36).slice(2, 10); }\n"
+        "      localStorage.setItem('delphi_guest_id_v1', gid);\n"
+        "    } catch(e){ gid = 'g_' + Math.random().toString(36).slice(2, 10); }\n"
         "    var name = '旅人';\n"
         "    try { var p = JSON.parse(localStorage.getItem('delphi_profile_v1') || '{}'); if (p && p.name) name = String(p.name).slice(0, 24); } catch(e){}\n"
         "    var tok = '';\n"
@@ -592,6 +656,79 @@ def _build_delphi_game_sdk_script(game_id: str) -> str:
         "    var h = { 'Content-Type': 'application/json', 'X-Guest-Id': u.id };\n"
         "    if (u.token) h['Authorization'] = 'Bearer ' + u.token;\n"
         "    return h;\n"
+        "  }\n"
+        "  var lbPill = null, lbDrawer = null, lbToast = null, lbToastTimer = null;\n"
+        "  function showStandaloneToast(text){\n"
+        "    if (inFrame || !document.body) return;\n"
+        "    if (!lbToast) {\n"
+        "      lbToast = document.createElement('div');\n"
+        "      lbToast.setAttribute('style','position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483002;padding:7px 14px;border-radius:999px;background:rgba(30,25,21,0.92);color:#FAF4E8;border:1px solid rgba(216,178,102,0.45);box-shadow:0 8px 24px rgba(0,0,0,0.28);font:500 12px/1.2 system-ui,-apple-system,sans-serif;pointer-events:none;transition:opacity .2s;');\n"
+        "      document.body.appendChild(lbToast);\n"
+        "    }\n"
+        "    lbToast.textContent = text;\n"
+        "    lbToast.style.opacity = '1';\n"
+        "    clearTimeout(lbToastTimer);\n"
+        "    lbToastTimer = setTimeout(function(){ if (lbToast) lbToast.style.opacity = '0'; }, 2400);\n"
+        "  }\n"
+        "  function renderStandaloneLeaderboard(){\n"
+        "    if (!lbDrawer) return;\n"
+        "    var bodyEl = lbDrawer.querySelector('[data-dg-lb-body]');\n"
+        "    if (!bodyEl) return;\n"
+        "    bodyEl.textContent = '正在加载全服榜…';\n"
+        "    fetch('/api/games/' + encodeURIComponent(GAME_ID) + '/leaderboard', { headers: standaloneHeaders() })\n"
+        "      .then(function(r){ return r.json(); })\n"
+        "      .then(function(d){\n"
+        "        var list = (d && Array.isArray(d.entries)) ? d.entries : [];\n"
+        "        bodyEl.innerHTML = '';\n"
+        "        if (!list.length) { bodyEl.textContent = '暂无上榜成绩，完成一局即可冲榜！'; return; }\n"
+        "        var unit = d.unit ? (' ' + d.unit) : '';\n"
+        "        list.slice(0, 12).forEach(function(e){\n"
+        "          var row = document.createElement('div');\n"
+        "          row.setAttribute('style','display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;border-radius:8px;font-size:12px;' + (e.is_me ? 'background:rgba(216,178,102,0.16);' : ''));\n"
+        "          var left = document.createElement('div');\n"
+        "          left.setAttribute('style','display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;');\n"
+        "          var rk = document.createElement('span');\n"
+        "          rk.textContent = '#' + e.rank;\n"
+        "          rk.setAttribute('style','font-weight:700;min-width:22px;color:' + (e.rank===1?'#D8B266':e.rank===2?'#B4BAC4':e.rank===3?'#C68356':'#A89E8E') + ';');\n"
+        "          var nm = document.createElement('span');\n"
+        "          nm.textContent = String(e.player_name || '旅人') + (e.is_me ? ' (我)' : '');\n"
+        "          nm.setAttribute('style','white-space:nowrap;overflow:hidden;text-overflow:ellipsis;');\n"
+        "          var sc = document.createElement('span');\n"
+        "          sc.textContent = String(e.score) + unit;\n"
+        "          sc.setAttribute('style','font-weight:700;color:#E2BA6F;white-space:nowrap;');\n"
+        "          left.appendChild(rk); left.appendChild(nm); row.appendChild(left); row.appendChild(sc);\n"
+        "          bodyEl.appendChild(row);\n"
+        "        });\n"
+        "      })\n"
+        "      .catch(function(){ bodyEl.textContent = '全服榜加载失败，请稍后重试'; });\n"
+        "  }\n"
+        "  function ensureStandaloneLbPill(){\n"
+        "    if (inFrame || lbPill || !document.body) return;\n"
+        "    lbPill = document.createElement('button');\n"
+        "    lbPill.type = 'button';\n"
+        "    lbPill.textContent = '全服榜';\n"
+        "    lbPill.setAttribute('style','position:fixed;left:14px;bottom:14px;z-index:2147483000;padding:7px 12px;border-radius:999px;background:rgba(30,25,21,0.88);color:#FAF4E8;border:1px solid rgba(216,178,102,0.42);box-shadow:0 6px 20px rgba(0,0,0,0.24);font:500 12px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);');\n"
+        "    lbPill.onclick = function(){\n"
+        "      if (lbDrawer && lbDrawer.style.display !== 'none') { lbDrawer.style.display = 'none'; return; }\n"
+        "      if (!lbDrawer) {\n"
+        "        lbDrawer = document.createElement('div');\n"
+        "        lbDrawer.setAttribute('style','position:fixed;left:14px;bottom:54px;z-index:2147483001;width:min(280px,calc(100vw - 28px));max-height:55vh;display:flex;flex-direction:column;border-radius:14px;background:rgba(28,24,20,0.96);color:#FAF4E8;border:1px solid rgba(216,178,102,0.42);box-shadow:0 12px 32px rgba(0,0,0,0.36);font:400 12px/1.4 system-ui,-apple-system,sans-serif;overflow:hidden;');\n"
+        "        var hd = document.createElement('div');\n"
+        "        hd.setAttribute('style','display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-bottom:1px solid rgba(255,255,255,0.08);font-weight:600;');\n"
+        "        var ttl = document.createElement('span'); ttl.textContent = '全服排行榜';\n"
+        "        var cls = document.createElement('button'); cls.type = 'button'; cls.textContent = '×'; cls.setAttribute('style','background:none;border:0;color:#D6CCBC;font-size:16px;cursor:pointer;line-height:1;'); cls.onclick = function(){ lbDrawer.style.display = 'none'; };\n"
+        "        hd.appendChild(ttl); hd.appendChild(cls);\n"
+        "        var bd = document.createElement('div'); bd.setAttribute('data-dg-lb-body','1'); bd.setAttribute('style','padding:8px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;');\n"
+        "        lbDrawer.appendChild(hd); lbDrawer.appendChild(bd); document.body.appendChild(lbDrawer);\n"
+        "      }\n"
+        "      lbDrawer.style.display = 'flex';\n"
+        "      renderStandaloneLeaderboard();\n"
+        "    };\n"
+        "    document.body.appendChild(lbPill);\n"
+        "  }\n"
+        "  if (!inFrame && SHOW_LB_PILL) {\n"
+        "    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ensureStandaloneLbPill);\n"
+        "    else ensureStandaloneLbPill();\n"
         "  }\n"
         "  function openStandaloneRoom(roomCode, opts){\n"
         "    return new Promise(function(resolve, reject){\n"
@@ -630,7 +767,15 @@ def _build_delphi_game_sdk_script(game_id: str) -> str:
         "    submitScore: function(score, opts){\n"
         "      var body = { score: Number(score), lower_is_better: Boolean(opts && opts.lowerIsBetter), unit: (opts && opts.unit) || '', player_name: (opts && opts.playerName) || '', meta: (opts && opts.meta) || null };\n"
         "      if (inFrame) return callParent('submitScore', body);\n"
-        "      return fetch('/api/games/' + encodeURIComponent(GAME_ID) + '/leaderboard', { method: 'POST', headers: standaloneHeaders(), body: JSON.stringify(body) }).then(function(r){ return r.json(); });\n"
+        "      return fetch('/api/games/' + encodeURIComponent(GAME_ID) + '/leaderboard', { method: 'POST', headers: standaloneHeaders(), body: JSON.stringify(body) })\n"
+        "        .then(function(r){ return r.json().then(function(d){ if (!r.ok) throw new Error((d && d.detail) || '提交分数失败'); return d; }); })\n"
+        "        .then(function(d){\n"
+        "          ensureStandaloneLbPill();\n"
+        "          if (d && d.is_new_best) showStandaloneToast('刷新最佳成绩 · 全服第 ' + (d.my_rank || '-') + ' 名');\n"
+        "          else if (d && d.my_rank) showStandaloneToast('成绩已入榜 · 全服第 ' + d.my_rank + ' 名');\n"
+        "          if (lbDrawer && lbDrawer.style.display !== 'none') renderStandaloneLeaderboard();\n"
+        "          return d;\n"
+        "        });\n"
         "    },\n"
         "    getLeaderboard: function(opts){\n"
         "      var lower = Boolean(opts && opts.lowerIsBetter);\n"
@@ -701,11 +846,11 @@ def _build_delphi_game_sdk_script(game_id: str) -> str:
     )
 
 
-def _inject_keyboard_bridge(html: str, game_id: str = "") -> str:
-    """在市场试玩 iframe 中注入键盘焦点锁定、按键转发桥与可选 window.DelphiGame SDK。"""
+def _inject_keyboard_bridge(html: str, game_id: str = "", *, show_leaderboard_pill: bool = False) -> str:
+    """在市场游玩 iframe 中注入键盘焦点锁定、按键转发桥与可选 window.DelphiGame SDK。"""
     bridge_script = "<script>\n(function(){\n" + _IFRAME_KEY_BRIDGE_JS + "})();\n</script>"
     if game_id:
-        bridge_script = _build_delphi_game_sdk_script(game_id) + "\n" + bridge_script
+        bridge_script = _build_delphi_game_sdk_script(game_id, show_leaderboard_pill=show_leaderboard_pill) + "\n" + bridge_script
     return _inject_script_into_html(html, bridge_script)
 
 
@@ -1618,7 +1763,11 @@ def play_market_item(item_id: str) -> HTMLResponse:
     title = (item.get("title") if item else "") or extract_title_from_html(html, fallback="Delphi 作品")
     assets = _resolve_cover_pwa_assets(item)
     wrapped = inject_pwa_shell(
-        _inject_keyboard_bridge(html, game_id=f"market:{item_id}"),
+        _inject_keyboard_bridge(
+            html,
+            game_id=f"market:{item_id}",
+            show_leaderboard_pill=bool(item and item.get("category") == "game"),
+        ),
         scope_prefix=f"/market-play/{item_id}",
         title=title,
         theme_color=assets["accent"],
@@ -1859,6 +2008,11 @@ def delete_app_cloud_storage(
 @app.websocket("/ws/game/{game_id}/{room_code}")
 async def game_multiplayer_ws(websocket: WebSocket, game_id: str, room_code: str) -> None:
     await websocket.accept()
+    ws_ip = _ws_client_ip(websocket)
+    if not rate_limiter.check(f"ws_game:{ws_ip}", limit=30, window_seconds=60.0):
+        await websocket.send_json({"type": "error", "message": "联机连接过于频繁，请稍后再试"})
+        await websocket.close(code=1008)
+        return
     try:
         clean_gid = sanitize_game_id(game_id)
         raw_code = (room_code or "").strip().upper()
@@ -1893,6 +2047,7 @@ async def game_multiplayer_ws(websocket: WebSocket, game_id: str, room_code: str
             player_name=player_name,
             websocket=websocket,
             max_players=max_players,
+            client_ip=ws_ip,
         )
     except (ValueError, RuntimeError) as exc:
         await websocket.send_json({"type": "error", "message": str(exc)})
@@ -2459,7 +2614,8 @@ def serve_published(project_id: str) -> HTMLResponse:
     assets = _resolve_cover_pwa_assets(linked_item)
     title = (linked_item.get("title") if linked_item else "") or extract_title_from_html(raw_html, fallback=str(meta.get("title") or "Delphi 应用"))
     gid = f"market:{linked_item['id']}" if linked_item else f"proj:{project_id}"
-    with_sdk = _inject_script_into_html(raw_html, _build_delphi_game_sdk_script(gid))
+    show_lb = bool((linked_item and linked_item.get("category") == "game") or (not linked_item and meta.get("mode") == "game"))
+    with_sdk = _inject_script_into_html(raw_html, _build_delphi_game_sdk_script(gid, show_leaderboard_pill=show_lb))
     wrapped = inject_pwa_shell(
         with_sdk,
         scope_prefix=f"/published/{project_id}",

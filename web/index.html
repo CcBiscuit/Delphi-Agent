@@ -325,8 +325,8 @@
         padding: 0;
       }
       .market-tabs-group {
-        flex-wrap: nowrap;
-        overflow-x: auto;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
         -webkit-overflow-scrolling: touch;
         scrollbar-width: none;
         gap: 5px;
@@ -1415,6 +1415,7 @@
     body.theme-dark #homeView button[onclick="submitFromHome()"],
     body.theme-dark #sendBtn,
     body.theme-dark #marketGrid button[onclick^="openMarketPlay"],
+    body.theme-dark #deployModal a[style*="background:var(--ink)"],
     body.theme-dark #settingsView button[onclick="openAuthView()"] {
       background: #DFB864 !important;
       color: #18130C !important;
@@ -1704,7 +1705,7 @@
               </button>
             </div>
 
-            <select id="versionSelect" onchange="onSelectVersion(this.value)" data-tip="历史版本" class="hidden h-7 leading-none text-xs font-mono-tech rounded-xl px-1.5 sm:px-2 focus:outline-none max-w-[78px] sm:max-w-[168px] truncate whitespace-nowrap" style="background:rgba(255,255,255,0.78); color:var(--ink);">
+            <select id="versionSelect" onchange="onSelectVersion(this.value)" data-tip="历史版本" class="hidden h-7 leading-normal py-0.5 text-xs font-mono-tech rounded-xl px-1.5 sm:px-2 focus:outline-none max-w-[84px] sm:max-w-[168px] truncate whitespace-nowrap" style="background:rgba(255,255,255,0.78); color:var(--ink);">
             </select>
           </div>
 
@@ -2101,7 +2102,7 @@
         <div class="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
           <div>
             <h2 class="text-xl sm:text-2xl font-semibold tracking-tight" style="color:var(--ink);">Delphi 作品市场</h2>
-            <p class="text-xs mt-1" style="color:var(--ink-muted);">试玩社区精选小游戏与轻量应用，支持点赞、收藏、足迹回看，喜欢的作品还能一键改编</p>
+            <p class="text-xs mt-1" style="color:var(--ink-muted);">游玩社区精选小游戏、使用轻量应用，支持双人联机对战、点赞收藏与足迹回看，喜欢的作品还能一键改编</p>
           </div>
           <div class="flex items-center gap-2 w-full sm:w-auto">
             <div class="relative flex-1 sm:w-64">
@@ -2283,8 +2284,8 @@
       <!-- 可滚动主体：上方直接互动试玩 + 可展开全服排行榜 + 作品下方完整评论区 -->
       <div id="marketPlayScrollBody" class="flex-1 overflow-y-auto scroll-thin" style="background:var(--canvas-bg);">
         <div class="p-3 sm:p-4">
-          <div class="w-full h-[54vh] min-h-[360px] max-h-[540px] rounded-xl border overflow-hidden shadow-sm" style="background:#FFFFFF; border-color:var(--hairline);">
-            <iframe id="marketPlayFrame" title="作品试玩" sandbox="allow-scripts allow-forms allow-modals allow-popups" class="w-full h-full border-0 bg-white"></iframe>
+          <div class="w-full h-[58vh] min-h-[380px] max-h-[580px] rounded-xl border overflow-hidden shadow-sm" style="background:#FFFFFF; border-color:var(--hairline);">
+            <iframe id="marketPlayFrame" title="作品游玩与使用" sandbox="allow-scripts allow-forms allow-modals allow-popups" class="w-full h-full border-0 bg-white"></iframe>
           </div>
           <!-- 作品专属云端全服排行榜抽屉（点击顶部「排行榜」原地展开） -->
           <div id="playModalLeaderboardPanel" class="hidden mt-3 rounded-xl border overflow-hidden" style="background:var(--surface); border-color:var(--hairline-strong);">
@@ -4698,7 +4699,7 @@
             mine: "你还没有发布作品到市场，在任意工作台点右上角「发布」即可上架",
             favorites: "还没有收藏作品，去「推荐发现」点星标收藏吧",
             likes: "还没有点赞记录",
-            history: "还没有试玩足迹，点任意作品「试玩」就会自动记录在这里",
+            history: "还没有游玩或使用足迹，点任意作品「开始游玩」或「开始使用」就会自动记录在这里",
           };
           grid.innerHTML = `<div class="col-span-full py-16 text-center text-xs rounded-2xl border" style="background:rgba(255,255,255,0.72); border-color:var(--hairline); color:var(--ink-muted);">${emptyMap[marketTab] || "暂无内容"}</div>`;
         } else {
@@ -4720,7 +4721,7 @@
                   ${coverHtml}
                   <div class="absolute inset-0 pointer-events-none" style="background:linear-gradient(180deg, rgba(24,19,14,0.28) 0%, rgba(24,19,14,0.03) 48%, rgba(24,19,14,0.38) 100%);"></div>
                   <span class="absolute top-2.5 left-2.5 text-[11px] px-2 py-0.5 rounded-full backdrop-blur-sm" style="background:rgba(28,23,18,0.58); color:#FAF4E6;">${catLabel} · ${escapeHtml(item.tag)}</span>
-                  <span class="absolute top-2.5 right-2.5 text-[11px] font-mono-tech px-2 py-0.5 rounded-full backdrop-blur-sm" style="background:rgba(28,23,18,0.48); color:#F8EFE0;">${item.plays} 次试玩</span>
+                  <span class="absolute top-2.5 right-2.5 text-[11px] font-mono-tech px-2 py-0.5 rounded-full backdrop-blur-sm" style="background:rgba(28,23,18,0.48); color:#F8EFE0;">${item.plays} 次${item.category === "app" ? "使用" : "游玩"}</span>
                 </div>
                 <div class="p-4 flex-1 flex flex-col justify-between gap-3">
                   <div>
@@ -4751,7 +4752,7 @@
                     </div>
                     <div class="flex items-center justify-end gap-1 shrink-0">
                       ${item.is_mine && marketTab === "mine" ? `<button onclick="editMyMarketItem('${escapeHtml(item.id)}', this)" class="px-2 py-1 text-[11px] font-medium rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:rgba(140,59,43,0.32); color:var(--terracotta);">编辑更新</button><button onclick="regenerateMarketCover('${escapeHtml(item.id)}', this)" class="px-2 py-1 text-[11px] rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">换封面</button><button onclick="unpublishMarketItem('${escapeHtml(item.id)}')" class="px-2 py-1 text-[11px] rounded-lg border hover:bg-[#FAF0EE] transition whitespace-nowrap shrink-0" style="border-color:rgba(158,52,43,0.28); color:var(--cinnabar);">下架</button>` : `<button onclick="remixMarketItem('${escapeHtml(item.id)}')" class="px-2 py-1 text-[11.5px] rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">改编</button>`}
-                      <button onclick="openMarketPlay('${escapeHtml(item.id)}')" class="px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap shrink-0" style="background:var(--ink); color:#FAF6ED;">试玩</button>
+                      <button onclick="openMarketPlay('${escapeHtml(item.id)}')" class="px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap shrink-0" style="background:var(--ink); color:#FAF6ED;">${item.category === "app" ? "开始使用" : "开始游玩"}</button>
                     </div>
                   </div>
                 </div>
@@ -4874,7 +4875,7 @@
       const it = currentModalMarketItem;
       if (!it) return;
       const catLabel = it.category === "app" ? "轻量 App" : "小游戏";
-      document.getElementById("playModalTitle").textContent = it.title || "作品试玩";
+      document.getElementById("playModalTitle").textContent = it.title || (it.category === "app" ? "开始使用" : "开始游玩");
       const hasAImg = it.author_avatar && !it.author_avatar.startsWith("preset:");
       const aBg = hasAImg ? "#F5F2EB" : escapeHtml(it.author_color || "#8C3B2B");
       const aInner = buildAvatarInnerHtml(it.author_name, it.author_color, it.author_avatar, false);
@@ -4891,7 +4892,7 @@
             <span class="w-4 h-4 rounded-full inline-flex items-center justify-center text-[9px] font-semibold text-white overflow-hidden shrink-0" style="background:${aBg};">${aInner}</span>
             <span class="font-medium underline-offset-2 hover:underline" style="color:var(--ink);">${escapeHtml(it.author_name)}</span>
           </button>
-          <span>· ${catLabel} · ${it.plays || 0} 次试玩</span>
+          <span>· ${catLabel} · ${it.plays || 0} 次${it.category === "app" ? "使用" : "游玩"}</span>
           ${dmQuickBtn}${editQuickBtn}
         </span>`;
       document.getElementById("playModalDesc").textContent = it.description || "由 Delphi · Pythia 构建的在线互动作品";
@@ -5084,6 +5085,12 @@
         listEl.innerHTML = `<div class="py-5 text-center text-xs" style="color:var(--cinnabar);">${escapeHtml(err.message)}</div>`;
       }
     }
+
+    window.addEventListener("focus", () => {
+      if (currentModalMarketItemId && !document.getElementById("playModalLeaderboardPanel")?.classList.contains("hidden")) {
+        loadPlayModalLeaderboard();
+      }
+    });
 
     function closeMarketPlayModal() {
       closeActiveGameProxyWs();
@@ -6500,7 +6507,7 @@
 
     function detachGuideClickListener() {
       if (activeGuideClickEl && activeGuideClickHandler) {
-        activeGuideClickEl.removeEventListener("click", activeGuideClickHandler);
+        activeGuideClickEl.removeEventListener("click", activeGuideClickHandler, true);
       }
       if (activeGuideAllowedRoot && activeGuideAreaHandler) {
         activeGuideAllowedRoot.removeEventListener("click", activeGuideAreaHandler);
@@ -6601,10 +6608,10 @@
         const collapsed = sb.classList.contains("w-0");
         if (needsSidebar && collapsed) {
           toggleSidebar();
-          waitMs = 270;
+          waitMs = 320;
         } else if (!needsSidebar && isMob && !collapsed) {
           toggleSidebar();
-          waitMs = 250;
+          waitMs = 280;
         }
       }
 
@@ -6725,7 +6732,7 @@
               }
             }, 130);
           };
-          clickEl.addEventListener("click", activeGuideClickHandler);
+          clickEl.addEventListener("click", activeGuideClickHandler, true);
           if (stop.advanceOnAnyAreaButton && target && target !== clickEl) {
             activeGuideAreaHandler = (ev) => {
               const btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
@@ -8107,7 +8114,7 @@
                 </div>
                 <div class="p-2.5">
                   <div class="text-xs font-semibold truncate" style="color:var(--ink);">${escapeHtml(it.title)}</div>
-                  <div class="text-[11px] mt-0.5" style="color:var(--ink-muted);">${it.plays || 0} 次试玩 · ${it.likes_count || 0} 赞</div>
+                  <div class="text-[11px] mt-0.5" style="color:var(--ink-muted);">${it.plays || 0} 次${it.category === "app" ? "使用" : "游玩"} · ${it.likes_count || 0} 赞</div>
                 </div>
               </div>`).join("")}</div>`
           : `<div class="py-6 text-center text-xs rounded-xl border" style="background:var(--canvas-bg); border-color:var(--hairline); color:var(--ink-muted);">暂未发布公开作品</div>`;
@@ -8375,10 +8382,10 @@
             ` : ""}
 
             <!-- PWA 一键安装为独立桌面 / 手机 App -->
-            <div class="p-3.5 rounded-xl border space-y-2" style="background:#FAF8F4; border-color:rgba(196,154,72,0.34);">
+            <div class="p-3.5 rounded-xl border space-y-2" style="background:var(--canvas-bg); border-color:rgba(196,154,72,0.38);">
               <div class="flex items-center justify-between gap-2">
                 <div class="text-xs font-semibold" style="color:var(--ink);">安装为手机 / 桌面独立 App（PWA）</div>
-                <a href="${escapeHtml(data.public_url || data.local_url)}" target="_blank" class="shrink-0 px-2.5 py-1 text-[11px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap" style="background:var(--ink); color:#FAF6ED;">打开并安装</a>
+                <a href="${escapeHtml(data.public_url || data.local_url)}" target="_blank" class="shrink-0 px-2.5 py-1 text-[11px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap" style="background:var(--terracotta); color:#FFFDF9;">打开并安装</a>
               </div>
               <p class="text-[11px] leading-relaxed" style="color:var(--ink-secondary);">
                 已自动为本作品配好独立桌面图标与离线缓存：Android / 电脑浏览器打开后点右下角「安装到桌面」，iPhone Safari 点底部「分享 → 添加到主屏幕」，即可全屏启动、离线可用且保留记录。

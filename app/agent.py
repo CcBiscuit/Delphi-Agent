@@ -64,7 +64,7 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "patch_file",
-            "description": "对 index.html 做精确局部替换并自动保存单个版本快照。若一次需求需改多处，优先用 edits 数组一次提交全部改动，大幅节省 Token 并避免版本碎片化。",
+            "description": "对 index.html 做精确局部替换并自动保存单个版本快照。若一次需求需改多处，强烈建议用 edits 数组一次性提交全部改动（如 edits=[{\"old_str\":\"...\",\"new_str\":\"...\"}, ...]），可省一半以上 Token 并避免重复 read_file 与版本碎片化。",
             "parameters": {
                 "type": "object",
                 "properties": {

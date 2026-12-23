@@ -23,18 +23,133 @@ def _now_iso() -> str:
 
 
 # ---------------------------------------------------------------------------
-# 6 个真正可直接试玩的预置社区精选作品（轻量单文件 HTML，无外部依赖）
+# 7 个真正可直接游玩/使用的预置社区精选作品（桌面+移动端双端自适应，接入 DelphiGame/DelphiApp SDK）
 # ---------------------------------------------------------------------------
-_SEED_SNAKE_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+_SEED_SCHEMA_VERSION = 2
+
+_SEED_GOMOKU_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>奥林匹斯联机五子棋</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#1B1612;color:#F6EFE2;font-family:system-ui,-apple-system,sans-serif;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:12px}
+.app{display:flex;flex-direction:row;align-items:center;justify-content:center;gap:18px;max-width:860px;width:100%}
+.board-wrap{position:relative;display:flex;flex-direction:column;align-items:center;gap:8px;flex-shrink:0}
+canvas{background:linear-gradient(145deg,#E7D3AD,#C9AA78);border:2px solid #9A7844;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.42);width:min(86vw,56vh,400px);height:min(86vw,56vh,400px);touch-action:manipulation;cursor:pointer}
+.panel{width:270px;max-width:90vw;background:#261F19;border:1px solid rgba(216,178,102,.28);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.hd{display:flex;align-items:center;justify-content:space-between;gap:8px}.title{font-size:15px;font-weight:700;color:#F7EBD3}.badge{font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(216,178,102,.16);color:#E5BE6E;border:1px solid rgba(216,178,102,.32)}
+.status{font-size:12.5px;padding:8px 10px;border-radius:9px;background:#1C1612;border:1px solid rgba(255,255,255,.08);color:#EFE3CC;line-height:1.45}
+.sec{display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.07)}
+.sec-lbl{font-size:11px;color:#B5A48B;letter-spacing:.03em}
+.row{display:flex;gap:6px}
+input{flex:1;min-width:0;background:#17120E;color:#FAF3E6;border:1px solid rgba(216,178,102,.3);border-radius:8px;padding:7px 9px;font-size:13px;text-transform:uppercase;letter-spacing:.14em;outline:none}
+input:focus{border-color:#E5BE6E}
+button{background:#352B23;color:#F7EEDB;border:1px solid rgba(216,178,102,.28);padding:7px 11px;border-radius:8px;cursor:pointer;font-size:12px;font-weight:600;transition:filter .15s;white-space:nowrap}
+button:hover{filter:brightness(1.12)}button.pri{background:#8C3B2B;border-color:#A84B39;color:#FFFDF8}button.gold{background:#B58A3A;border-color:#D2A856;color:#1D1610}
+.room-box{display:none;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;background:rgba(66,99,72,.22);border:1px solid rgba(120,175,130,.38)}
+.room-code{font-family:ui-monospace,monospace;font-size:18px;font-weight:800;letter-spacing:.18em;color:#BCE5C3}
+.foot{display:flex;justify-content:space-between;font-size:11.5px;color:#B5A48B}
+@media (max-width:700px){.app{flex-direction:column;gap:10px}.panel{width:min(92vw,400px);padding:11px;gap:8px}canvas{width:min(90vw,46vh,360px);height:min(90vw,46vh,360px)}}
+</style></head><body>
+<div class="app">
+  <div class="board-wrap">
+    <canvas id="cv" width="420" height="420"></canvas>
+  </div>
+  <div class="panel">
+    <div class="hd"><span class="title">奥林匹斯五子棋</span><span id="modeTag" class="badge">单人 AI</span></div>
+    <div id="status" class="status">黑子先行 · 点击棋盘落子，或在下方创建双人联机房间</div>
+    <div class="sec">
+      <div class="sec-lbl">双人跨设备在线对战</div>
+      <div id="roomBox" class="room-box"><div><div style="font-size:10px;color:#9DC7A5">房间号（发给好友加入）</div><div id="codeTxt" class="room-code">----</div></div><button id="copyBtn" type="button">复制</button></div>
+      <div class="row"><button id="createBtn" class="gold" style="flex:1">创建房间</button><button id="leaveBtn" style="display:none">退出房间</button></div>
+      <div class="row"><input id="codeInp" maxlength="6" placeholder="4位房间号"><button id="joinBtn" class="pri">加入房间</button></div>
+    </div>
+    <div class="sec">
+      <div class="row"><button id="rematchBtn" style="flex:1">重新开局</button><button id="aiBtn" style="flex:1">切回单人 AI</button></div>
+    </div>
+    <div class="foot"><span>累计胜场：<b id="winsEl" style="color:#E5BE6E">0</b> 胜</span><span id="roleEl">你执黑子</span></div>
+  </div>
+</div>
+<script>
+const N=15,cv=document.getElementById('cv'),ctx=cv.getContext('2d'),PAD=22,STEP=(420-PAD*2)/(N-1);
+let board,turn,winner,winLine,lastMove,mode='ai',myColor=1,roomCode='',oppOnline=false,wins=0;
+const statusEl=document.getElementById('status'),modeTag=document.getElementById('modeTag'),roomBox=document.getElementById('roomBox'),codeTxt=document.getElementById('codeTxt'),roleEl=document.getElementById('roleEl'),winsEl=document.getElementById('winsEl'),leaveBtn=document.getElementById('leaveBtn');
+function loadWins(){try{wins=+localStorage.getItem('delphi_gomoku_wins')||0}catch(_){}winsEl.textContent=wins;if(window.DelphiApp&&window.DelphiApp.storage){window.DelphiApp.storage.get('wins',wins).then(v=>{const n=Number(v)||0;if(n>wins){wins=n;winsEl.textContent=wins;try{localStorage.setItem('delphi_gomoku_wins',wins)}catch(_){}}}).catch(()=>{})}}
+function recordWin(){wins+=1;winsEl.textContent=wins;try{localStorage.setItem('delphi_gomoku_wins',wins)}catch(_){}if(window.DelphiApp&&window.DelphiApp.storage)window.DelphiApp.storage.set('wins',wins).catch(()=>{});if(window.DelphiGame)window.DelphiGame.submitScore(wins,{unit:'胜'}).catch(()=>{})}
+function resetBoard(syncRemote){board=Array.from({length:N},()=>Array(N).fill(0));turn=1;winner=0;winLine=null;lastMove=null;updateStatus();draw();if(syncRemote&&mode==='online'&&window.DelphiGame)window.DelphiGame.room.send({kind:'reset'}).catch(()=>{})}
+function updateStatus(){
+  roleEl.textContent=myColor===1?'你执黑子':'你执白子';
+  if(winner){statusEl.textContent=(winner===1?'黑子':'白子')+'五子连珠获胜！点击「重新开局」再来一盘';return}
+  if(mode==='online'){
+    if(!oppOnline){statusEl.textContent='已创建房间 '+roomCode+'，把房间号发给好友（或新开一页加入）即可实时对战';return}
+    statusEl.textContent=(turn===myColor?'轮到你落子':'等待对手落子…')+'（'+(turn===1?'黑子':'白子')+'回合）';
+  }else{statusEl.textContent=turn===1?'轮到你落子（黑子）':'AI 思考中…'}
+}
+function draw(){
+  ctx.clearRect(0,0,420,420);ctx.strokeStyle='rgba(78,56,30,.62)';ctx.lineWidth=1;
+  for(let i=0;i<N;i++){const p=PAD+i*STEP;ctx.beginPath();ctx.moveTo(PAD,p);ctx.lineTo(420-PAD,p);ctx.moveTo(p,PAD);ctx.lineTo(p,420-PAD);ctx.stroke()}
+  [[3,3],[3,11],[7,7],[11,3],[11,11]].forEach(([r,c])=>{ctx.fillStyle='#5A4022';ctx.beginPath();ctx.arc(PAD+c*STEP,PAD+r*STEP,3.2,0,Math.PI*2);ctx.fill()});
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){const v=board[r][c];if(!v)continue;const x=PAD+c*STEP,y=PAD+r*STEP;const g=ctx.createRadialGradient(x-4,y-4,2,x,y,12);
+    if(v===1){g.addColorStop(0,'#5C544B');g.addColorStop(.5,'#231F1B');g.addColorStop(1,'#0B0908')}else{g.addColorStop(0,'#FFF');g.addColorStop(.7,'#EFE6D6');g.addColorStop(1,'#BFB098')}
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,STEP*.44,0,Math.PI*2);ctx.fill();
+    if(lastMove&&lastMove[0]===r&&lastMove[1]===c){ctx.strokeStyle='#E5B955';ctx.lineWidth=2;ctx.stroke()}}
+  if(winLine){ctx.strokeStyle='#E8B955';ctx.lineWidth=4;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(PAD+winLine[0][1]*STEP,PAD+winLine[0][0]*STEP);ctx.lineTo(PAD+winLine[1][1]*STEP,PAD+winLine[1][0]*STEP);ctx.stroke()}
+}
+function checkWin(r,c,col){
+  const dirs=[[0,1],[1,0],[1,1],[1,-1]];
+  for(const[dr,dc]of dirs){let pts=[[r,c]];for(let s=1;s<5;s++){const nr=r+dr*s,nc=c+dc*s;if(nr>=0&&nr<N&&nc>=0&&nc<N&&board[nr][nc]===col)pts.push([nr,nc]);else break}
+    for(let s=1;s<5;s++){const nr=r-dr*s,nc=c-dc*s;if(nr>=0&&nr<N&&nc>=0&&nc<N&&board[nr][nc]===col)pts.unshift([nr,nc]);else break}
+    if(pts.length>=5){winLine=[pts[0],pts[pts.length-1]];return true}}
+  return false
+}
+function place(r,c,col,isLocal){
+  if(winner||board[r][c])return false;
+  board[r][c]=col;lastMove=[r,c];
+  if(checkWin(r,c,col)){winner=col;if((mode==='ai'&&col===1)||(mode==='online'&&col===myColor))recordWin()}else{turn=col===1?2:1}
+  updateStatus();draw();
+  if(isLocal&&mode==='online'&&window.DelphiGame)window.DelphiGame.room.send({kind:'move',r,c,col}).catch(()=>{});
+  return true
+}
+function aiEval(r,c,col){let sc=0;for(const[dr,dc]of[[0,1],[1,0],[1,1],[1,-1]]){let cnt=1,open=0;for(const sg of[1,-1]){for(let s=1;s<5;s++){const nr=r+dr*s*sg,nc=c+dc*s*sg;if(nr<0||nr>=N||nc<0||nc>=N)break;if(board[nr][nc]===col)cnt++;else{if(board[nr][nc]===0)open++;break}}}
+  if(cnt>=5)sc+=100000;else if(cnt===4&&open===2)sc+=15000;else if(cnt===4&&open===1)sc+=2600;else if(cnt===3&&open===2)sc+=1200;else if(cnt===3&&open===1)sc+=180;else if(cnt===2&&open===2)sc+=90;else sc+=cnt*8}return sc}
+function aiTurn(){if(winner||mode!=='ai'||turn!==2)return;let best=-1,br=7,bc=7;for(let r=0;r<N;r++)for(let c=0;c<N;c++){if(board[r][c])continue;const s=aiEval(r,c,2)*1.12+aiEval(r,c,1)-(Math.abs(r-7)+Math.abs(c-7));if(s>best){best=s;br=r;bc=c}}place(br,bc,2,false)}
+cv.addEventListener('pointerdown',e=>{
+  if(winner)return;if(mode==='online'&&(!oppOnline||turn!==myColor))return;if(mode==='ai'&&turn!==1)return;
+  const rect=cv.getBoundingClientRect(),x=(e.clientX-rect.left)*(420/rect.width),y=(e.clientY-rect.top)*(420/rect.height);
+  const c=Math.round((x-PAD)/STEP),r=Math.round((y-PAD)/STEP);
+  if(r>=0&&r<N&&c>=0&&c<N&&place(r,c,mode==='online'?myColor:1,true)&&mode==='ai'&&!winner)setTimeout(aiTurn,240);
+});
+function enterOnline(info){
+  mode='online';roomCode=info.room_code||info.roomCode||'';myColor=info.is_host?1:2;oppOnline=(info.players||[]).length>=2;
+  modeTag.textContent='联机 '+roomCode;roomBox.style.display='flex';codeTxt.textContent=roomCode;leaveBtn.style.display='';resetBoard(false);
+}
+function leaveOnline(){if(window.DelphiGame)window.DelphiGame.room.leave().catch(()=>{});mode='ai';roomCode='';oppOnline=false;myColor=1;modeTag.textContent='单人 AI';roomBox.style.display='none';leaveBtn.style.display='none';resetBoard(false)}
+document.getElementById('createBtn').onclick=async()=>{if(!window.DelphiGame){statusEl.textContent='当前离线环境不支持联机';return}statusEl.textContent='正在创建房间…';try{const info=await window.DelphiGame.room.create({maxPlayers:2});enterOnline(info)}catch(e){statusEl.textContent='建房失败：'+e.message}};
+document.getElementById('joinBtn').onclick=async()=>{const code=document.getElementById('codeInp').value.trim().toUpperCase();if(!code){statusEl.textContent='请先输入 4 位房间号';return}if(!window.DelphiGame)return;statusEl.textContent='正在加入 '+code+'…';try{const info=await window.DelphiGame.room.join(code);enterOnline(info)}catch(e){statusEl.textContent='加入失败：'+e.message}};
+document.getElementById('copyBtn').onclick=()=>{if(!roomCode)return;navigator.clipboard?.writeText(roomCode).then(()=>{document.getElementById('copyBtn').textContent='已复制';setTimeout(()=>document.getElementById('copyBtn').textContent='复制',1400)}).catch(()=>{})};
+leaveBtn.onclick=leaveOnline;
+document.getElementById('aiBtn').onclick=leaveOnline;
+document.getElementById('rematchBtn').onclick=()=>resetBoard(true);
+if(window.DelphiGame&&window.DelphiGame.room){
+  window.DelphiGame.room.on('player_joined',d=>{oppOnline=(d.players||[]).length>=2;updateStatus()});
+  window.DelphiGame.room.on('player_left',d=>{oppOnline=(d.players||[]).length>=2;statusEl.textContent='对手已离开房间，可继续等待或切回单人 AI'});
+  window.DelphiGame.room.on('game_msg',d=>{const p=d&&d.payload;if(!p)return;if(p.kind==='move')place(p.r,p.c,p.col,false);else if(p.kind==='reset')resetBoard(false)});
+  window.DelphiGame.room.on('disconnected',()=>{if(mode==='online'){oppOnline=false;statusEl.textContent='联机连接已断开'}});
+}
+loadWins();resetBoard(false);
+</script></body></html>"""
+
+_SEED_SNAKE_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>星际霓虹贪吃蛇</title><style>
-*{box-sizing:border-box;margin:0;padding:0}body{background:#12131a;color:#eef2ff;font-family:system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:14px}
-.hud{display:flex;gap:18px;font-size:14px;align-items:center}.pill{background:#1e2230;border:1px solid #303750;padding:5px 12px;border-radius:999px}
-canvas{background:#0b0d14;border:2px solid #2e3857;border-radius:12px;box-shadow:0 0 30px rgba(80,140,255,.18);max-width:92vw;touch-action:none}
-.btns{display:flex;gap:8px}button{background:#252b40;color:#eef2ff;border:1px solid #3c4669;padding:7px 14px;border-radius:8px;cursor:pointer;font-size:13px}
-button:hover{background:#313954}.pad{display:grid;grid-template-columns:repeat(3,48px);gap:6px;margin-top:4px}.pad button{height:40px;font-weight:700}
+*{box-sizing:border-box;margin:0;padding:0}body{background:#12131a;color:#eef2ff;font-family:system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:12px}
+.hud{display:flex;gap:12px;font-size:13.5px;align-items:center;flex-wrap:wrap;justify-content:center}.pill{background:#1e2230;border:1px solid #303750;padding:5px 12px;border-radius:999px}
+canvas{background:#0b0d14;border:2px solid #2e3857;border-radius:12px;box-shadow:0 0 30px rgba(80,140,255,.18);width:min(360px,56vh,90vw);height:min(360px,56vh,90vw);touch-action:none}
+.btns{display:flex;gap:8px}button{background:#252b40;color:#eef2ff;border:1px solid #3c4669;padding:6px 13px;border-radius:8px;cursor:pointer;font-size:12.5px}
+button:hover{background:#313954}.pad{display:grid;grid-template-columns:repeat(3,48px);gap:6px;margin-top:2px}.pad button{height:38px;font-weight:700}
+.hint{font-size:11.5px;color:#8f9bb8}
+@media (hover:hover) and (pointer:fine){.pad{display:none}}
 </style></head><body>
 <div class="hud"><span class="pill">得分 <b id="sc">0</b></span><span class="pill">最高 <b id="hi">0</b></span><button id="rst">重新开始</button></div>
 <canvas id="c" width="360" height="360"></canvas>
+<div class="hint">方向键 / WASD 转向 · 空格暂停或重开</div>
 <div class="pad"><div></div><button onclick="dir(0,-1)">↑</button><div></div><button onclick="dir(-1,0)">←</button><button onclick="dir(0,1)">↓</button><button onclick="dir(1,0)">→</button></div>
 <script>
 const cv=document.getElementById('c'),ctx=cv.getContext('2d'),G=18,S=20;
@@ -46,7 +161,7 @@ function dir(x,y){if(over)return;if(!started){started=true;if(x===-1&&y===0)retu
 document.addEventListener('keydown',e=>{const c=e.code||'',k=e.key||'';if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space',' '].includes(c)||['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(k))e.preventDefault();if(c==='ArrowUp'||c==='KeyW'||k==='ArrowUp'||k==='w'||k==='W')dir(0,-1);else if(c==='ArrowDown'||c==='KeyS'||k==='ArrowDown'||k==='s'||k==='S')dir(0,1);else if(c==='ArrowLeft'||c==='KeyA'||k==='ArrowLeft'||k==='a'||k==='A')dir(-1,0);else if(c==='ArrowRight'||c==='KeyD'||k==='ArrowRight'||k==='d'||k==='D')dir(1,0);else if(c==='Space'||k===' '){if(over)init();else started=!started}});
 document.getElementById('rst').onclick=()=>{init();started=true};
 function step(){if(started&&!over){dx=nx;dy=ny;const h={x:snake[0].x+dx,y:snake[0].y+dy};
-if(h.x<0||h.y<0||h.x>=G||h.y>=G||snake.some(s=>s.x===h.x&&s.y===h.y)){over=true;if(score>0&&window.DelphiGame)window.DelphiGame.submitScore(score).catch(()=>{})}else{snake.unshift(h);if(h.x===food.x&&h.y===food.y){score+=10;document.getElementById('sc').textContent=score;if(score>hi){hi=score;try{localStorage.setItem('delphi_seed_snake_hi',hi)}catch(_){}document.getElementById('hi').textContent=hi;if(window.DelphiGame)window.DelphiGame.submitScore(score).catch(()=>{})}spawn()}else snake.pop()}}
+if(h.x<0||h.y<0||h.x>=G||h.y>=G||snake.some(s=>s.x===h.x&&s.y===h.y)){over=true;if(score>0&&window.DelphiGame)window.DelphiGame.submitScore(score,{unit:'分'}).catch(()=>{})}else{snake.unshift(h);if(h.x===food.x&&h.y===food.y){score+=10;document.getElementById('sc').textContent=score;if(score>hi){hi=score;try{localStorage.setItem('delphi_seed_snake_hi',hi)}catch(_){}document.getElementById('hi').textContent=hi;if(window.DelphiGame)window.DelphiGame.submitScore(score,{unit:'分'}).catch(()=>{})}spawn()}else snake.pop()}}
 ctx.fillStyle='#0b0d14';ctx.fillRect(0,0,360,360);
 ctx.strokeStyle='#151a28';for(let i=0;i<=G;i++){ctx.beginPath();ctx.moveTo(i*S,0);ctx.lineTo(i*S,360);ctx.moveTo(0,i*S);ctx.lineTo(360,i*S);ctx.stroke()}
 ctx.fillStyle='#f4b942';ctx.beginPath();ctx.arc(food.x*S+10,food.y*S+10,7,0,Math.PI*2);ctx.fill();
@@ -56,12 +171,12 @@ if(over){ctx.fillStyle='rgba(11,13,20,.72)';ctx.fillRect(0,0,360,360);ctx.fillSt
 init();setInterval(step,125);
 </script></body></html>"""
 
-_SEED_2048_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+_SEED_2048_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>古卷 2048</title><style>
-*{box-sizing:border-box;margin:0;padding:0}body{background:#f7f2e7;color:#2e251c;font-family:system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px}
-.top{width:320px;display:flex;justify-content:space-between;align-items:center}.sc{background:#ebe1cf;padding:6px 14px;border-radius:10px;font-size:13px}
+*{box-sizing:border-box;margin:0;padding:0}body{background:#f7f2e7;color:#2e251c;font-family:system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}
+.top{width:min(320px,56vh,88vw);display:flex;justify-content:space-between;align-items:center}.sc{background:#ebe1cf;padding:6px 14px;border-radius:10px;font-size:13px}
 button{background:#8c3b2b;color:#fff;border:none;padding:7px 14px;border-radius:8px;cursor:pointer;font-size:13px}
-.grid{width:320px;height:320px;background:#d6c7ae;border-radius:12px;padding:10px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;touch-action:none}
+.grid{width:min(320px,56vh,88vw);height:min(320px,56vh,88vw);background:#d6c7ae;border-radius:12px;padding:10px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;touch-action:none}
 .cell{border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:24px;background:#e8decb;transition:transform .12s}
 .hint{font-size:12px;color:#7a6a57}
 </style></head><body>
@@ -73,45 +188,51 @@ let b,sc,sx,sy;
 function add(){const e=[];for(let r=0;r<4;r++)for(let c=0;c<4;c++)if(!b[r][c])e.push([r,c]);if(e.length){const[r,c]=e[Math.floor(Math.random()*e.length)];b[r][c]=Math.random()<.9?2:4}}
 function draw(){const g=document.getElementById('g');g.innerHTML='';b.flat().forEach(v=>{const d=document.createElement('div');d.className='cell';d.style.background=C[v]||'#2b221a';d.style.color=v>=8?'#fff':'#3a2e22';d.style.fontSize=v>=1000?'18px':'24px';d.textContent=v||'';g.appendChild(d)});document.getElementById('s').textContent=sc}
 function slide(row){let a=row.filter(Boolean);for(let i=0;i<a.length-1;i++)if(a[i]===a[i+1]){a[i]*=2;sc+=a[i];a.splice(i+1,1)}while(a.length<4)a.push(0);return a}
-function move(d){const old=JSON.stringify(b);for(let i=0;i<4;i++){if(d==='L')b[i]=slide(b[i]);if(d==='R')b[i]=slide([...b[i]].reverse()).reverse();if(d==='U'){const col=slide([0,1,2,3].map(r=>b[r][i]));col.forEach((v,r)=>b[r][i]=v)}if(d==='D'){const col=slide([3,2,1,0].map(r=>b[r][i])).reverse();col.forEach((v,r)=>b[r][i]=v)}}if(JSON.stringify(b)!==old){add();draw();if(sc>0&&window.DelphiGame){clearTimeout(window._dg2048T);window._dg2048T=setTimeout(()=>window.DelphiGame.submitScore(sc).catch(()=>{}),900)}}}
+function move(d){const old=JSON.stringify(b);for(let i=0;i<4;i++){if(d==='L')b[i]=slide(b[i]);if(d==='R')b[i]=slide([...b[i]].reverse()).reverse();if(d==='U'){const col=slide([0,1,2,3].map(r=>b[r][i]));col.forEach((v,r)=>b[r][i]=v)}if(d==='D'){const col=slide([3,2,1,0].map(r=>b[r][i])).reverse();col.forEach((v,r)=>b[r][i]=v)}}if(JSON.stringify(b)!==old){add();draw();if(sc>0&&window.DelphiGame){clearTimeout(window._dg2048T);window._dg2048T=setTimeout(()=>window.DelphiGame.submitScore(sc,{unit:'分'}).catch(()=>{}),900)}}}
 function init(){b=Array.from({length:4},()=>[0,0,0,0]);sc=0;add();add();draw()}
-document.addEventListener('keydown',e=>{const m={ArrowLeft:'L',a:'L',ArrowRight:'R',d:'R',ArrowUp:'U',w:'U',ArrowDown:'D',s:'D'};if(m[e.key]){e.preventDefault();move(m[e.key])}});
+document.addEventListener('keydown',e=>{const mc={ArrowLeft:'L',KeyA:'L',ArrowRight:'R',KeyD:'R',ArrowUp:'U',KeyW:'U',ArrowDown:'D',KeyS:'D'};const mk={ArrowLeft:'L',a:'L',A:'L',ArrowRight:'R',d:'R',D:'R',ArrowUp:'U',w:'U',W:'U',ArrowDown:'D',s:'D',S:'D'};const mv=mc[e.code]||mk[e.key];if(mv){e.preventDefault();move(mv)}});
 document.getElementById('g').addEventListener('touchstart',e=>{sx=e.touches[0].clientX;sy=e.touches[0].clientY});
 document.getElementById('g').addEventListener('touchend',e=>{const dx=e.changedTouches[0].clientX-sx,dy=e.changedTouches[0].clientY-sy;if(Math.max(Math.abs(dx),Math.abs(dy))>24)move(Math.abs(dx)>Math.abs(dy)?(dx>0?'R':'L'):(dy>0?'D':'U'))});
 init();
 </script></body></html>"""
 
-_SEED_BRICK_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+_SEED_BRICK_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>雅典娜打砖块</title><style>
-*{box-sizing:border-box;margin:0;padding:0}body{background:#191614;color:#f5ebd6;font-family:system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:12px}
-.bar{width:400px;max-width:92vw;display:flex;justify-content:space-between;font-size:13px;align-items:center}button{background:#8c3b2b;color:#fff;border:none;padding:5px 12px;border-radius:6px;cursor:pointer}
-canvas{background:#231e19;border:1px solid #4d3f2e;border-radius:12px;max-width:92vw;touch-action:none}
+*{box-sizing:border-box;margin:0;padding:0}body{background:#191614;color:#f5ebd6;font-family:system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:12px}
+.bar{width:min(420px,92vw);display:flex;justify-content:space-between;font-size:13px;align-items:center}button{background:#8c3b2b;color:#fff;border:none;padding:5px 12px;border-radius:6px;cursor:pointer}
+canvas{background:#231e19;border:1px solid #4d3f2e;border-radius:12px;width:min(420px,92vw);height:auto;aspect-ratio:400/320;touch-action:none}
+.hint{font-size:11.5px;color:#a89a84}
 </style></head><body>
 <div class="bar"><span>得分 <b id="sc">0</b> · 生命 <b id="lf">3</b></span><button onclick="reset()">重置</button></div>
 <canvas id="c" width="400" height="320"></canvas>
+<div class="hint">鼠标 / 手指拖动或方向键 / A·D 控制挡板</div>
 <script>
-const cv=document.getElementById('c'),ctx=cv.getContext('2d');let px,bx,by,vx,vy,bricks,sc,lf;
-function reset(){px=160;bx=200;by=240;vx=3.1;vy=-3.2;sc=0;lf=3;bricks=[];const cols=['#c99c4a','#b3663e','#8c3b2b','#5d7a5e'];
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');let px,bx,by,vx,vy,bricks,sc,lf,submitted=false,keys={};
+function reset(){px=160;bx=200;by=240;vx=3.1;vy=-3.2;sc=0;lf=3;submitted=false;bricks=[];const cols=['#c99c4a','#b3663e','#8c3b2b','#5d7a5e'];
 for(let r=0;r<4;r++)for(let c=0;c<7;c++)bricks.push({x:18+c*53,y:28+r*24,w:46,h:16,alive:true,col:cols[r]});sync()}
 function sync(){document.getElementById('sc').textContent=sc;document.getElementById('lf').textContent=lf}
 cv.addEventListener('pointermove',e=>{const r=cv.getBoundingClientRect();px=Math.max(0,Math.min(320,(e.clientX-r.left)*(400/r.width)-40))});
+document.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','KeyA','KeyD'].includes(e.code)){e.preventDefault();keys[e.code]=true}});
+document.addEventListener('keyup',e=>{delete keys[e.code]});
 function loop(){ctx.fillStyle='#231e19';ctx.fillRect(0,0,400,320);
-if(lf>0){bx+=vx;by+=vy;if(bx<7||bx>393)vx=-vx;if(by<7)vy=-vy;
+if(keys.ArrowLeft||keys.KeyA)px=Math.max(0,px-6);if(keys.ArrowRight||keys.KeyD)px=Math.min(320,px+6);
+const won=bricks.every(b=>!b.alive);
+if(lf>0&&!won){bx+=vx;by+=vy;if(bx<7||bx>393)vx=-vx;if(by<7)vy=-vy;
 if(by>290&&by<304&&bx>=px&&bx<=px+80){vy=-Math.abs(vy);vx=((bx-(px+40))/40)*4.2}
 if(by>325){lf--;sync();bx=200;by=240;vx=3;vy=-3.2}
 bricks.forEach(b=>{if(b.alive&&bx>b.x&&bx<b.x+b.w&&by>b.y&&by<b.y+b.h){b.alive=false;vy=-vy;sc+=10;sync()}})}
 bricks.forEach(b=>{if(b.alive){ctx.fillStyle=b.col;ctx.fillRect(b.x,b.y,b.w,b.h)}});
 ctx.fillStyle='#e5c47a';ctx.fillRect(px,296,80,10);ctx.beginPath();ctx.arc(bx,by,7,0,Math.PI*2);ctx.fillStyle='#fbf7ee';ctx.fill();
-if(lf<=0||bricks.every(b=>!b.alive)){ctx.fillStyle='rgba(25,22,20,.72)';ctx.fillRect(0,0,400,320);ctx.fillStyle='#f5ebd6';ctx.font='bold 20px system-ui';ctx.textAlign='center';ctx.fillText(lf>0?'全部击破！':'挑战结束，点重置再战',200,165)}
+if(lf<=0||won){if(!submitted&&sc>0&&window.DelphiGame){submitted=true;window.DelphiGame.submitScore(sc,{unit:'分'}).catch(()=>{})}ctx.fillStyle='rgba(25,22,20,.72)';ctx.fillRect(0,0,400,320);ctx.fillStyle='#f5ebd6';ctx.font='bold 20px system-ui';ctx.textAlign='center';ctx.fillText(lf>0?'全部击破！成绩已记入全服榜':'挑战结束，点重置再战',200,165)}
 requestAnimationFrame(loop)}
 reset();loop();
 </script></body></html>"""
 
-_SEED_MEMORY_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+_SEED_MEMORY_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>记忆翻牌神殿</title><style>
-*{box-sizing:border-box;margin:0;padding:0}body{background:#faf6ee;color:#2b221a;font-family:system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px}
-.top{width:320px;display:flex;justify-content:space-between;align-items:center;font-size:14px}button{background:#2b221a;color:#e5ca8e;border:none;padding:6px 14px;border-radius:8px;cursor:pointer}
-.grid{width:320px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+*{box-sizing:border-box;margin:0;padding:0}body{background:#faf6ee;color:#2b221a;font-family:system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px}
+.top{width:min(320px,56vh,88vw);display:flex;justify-content:space-between;align-items:center;font-size:14px}button{background:#2b221a;color:#e5ca8e;border:none;padding:6px 14px;border-radius:8px;cursor:pointer}
+.grid{width:min(320px,56vh,88vw);display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
 .card{aspect-ratio:1;border-radius:10px;border:1px solid #d7c9b1;background:#efe6d4;display:flex;align-items:center;justify-content:center;font-size:24px;font-family:Georgia,serif;cursor:pointer;transition:all .18s;user-select:none}
 .card.open{background:#fff;border-color:#b69148;color:#8c3b2b;transform:scale(1.03)}.card.done{background:#eef4ee;border-color:#98b69b;color:#3d5e41}
 </style></head><body>
@@ -125,21 +246,21 @@ deck.forEach((s,i)=>{const d=document.createElement('div');d.className='card';d.
 function flip(el,i){if(lock||el.classList.contains('open')||el.classList.contains('done'))return;
 el.classList.add('open');el.textContent=deck[i];open.push({el,i});
 if(open.length===2){mv++;document.getElementById('mv').textContent=mv;const[a,b]=open;
-if(deck[a.i]===deck[b.i]){a.el.classList.replace('open','done');b.el.classList.replace('open','done');mt++;document.getElementById('mt').textContent=mt;open=[]}
+if(deck[a.i]===deck[b.i]){a.el.classList.replace('open','done');b.el.classList.replace('open','done');mt++;document.getElementById('mt').textContent=mt;open=[];if(mt===8&&window.DelphiGame)window.DelphiGame.submitScore(mv,{unit:'步',lowerIsBetter:true}).catch(()=>{})}
 else{lock=true;setTimeout(()=>{a.el.classList.remove('open');a.el.textContent='?';b.el.classList.remove('open');b.el.textContent='?';open=[];lock=false},650)}}}
 init();
 </script></body></html>"""
 
 _SEED_POMODORO_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>德尔斐番茄专注钟</title><style>
-*{box-sizing:border-box;margin:0;padding:0}body{background:#faf8f3;color:#261f18;font-family:system-ui,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px}
-.box{width:360px;max-width:94vw;background:#fff;border:1px solid #e7dfd1;border-radius:16px;padding:24px;box-shadow:0 8px 24px rgba(38,31,24,.05);text-align:center}
-.tabs{display:flex;gap:6px;justify-content:center;margin-bottom:18px}.tabs button{background:#f3ede0;border:none;padding:6px 14px;border-radius:999px;font-size:12px;cursor:pointer;color:#6c5d4b}
-.tabs button.on{background:#261f18;color:#f5ebd6}.time{font-size:52px;font-weight:700;letter-spacing:2px;font-variant-numeric:tabular-nums;margin:10px 0 18px}
-.ctrl{display:flex;gap:10px;justify-content:center;margin-bottom:20px}.ctrl button{padding:9px 22px;border-radius:10px;border:1px solid #d7cbb6;background:#fff;cursor:pointer;font-size:13px}
+*{box-sizing:border-box;margin:0;padding:0}body{background:#faf8f3;color:#261f18;font-family:system-ui,sans-serif;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:16px}
+.box{width:min(420px,94vw);background:#fff;border:1px solid #e7dfd1;border-radius:16px;padding:22px;box-shadow:0 8px 24px rgba(38,31,24,.05);text-align:center}
+.tabs{display:flex;gap:6px;justify-content:center;margin-bottom:16px}.tabs button{background:#f3ede0;border:none;padding:6px 14px;border-radius:999px;font-size:12px;cursor:pointer;color:#6c5d4b}
+.tabs button.on{background:#261f18;color:#f5ebd6}.time{font-size:50px;font-weight:700;letter-spacing:2px;font-variant-numeric:tabular-nums;margin:8px 0 16px}
+.ctrl{display:flex;gap:10px;justify-content:center;margin-bottom:18px}.ctrl button{padding:9px 22px;border-radius:10px;border:1px solid #d7cbb6;background:#fff;cursor:pointer;font-size:13px}
 .ctrl .go{background:#8c3b2b;border-color:#8c3b2b;color:#fff}.todo{text-align:left;border-top:1px solid #efe7da;padding-top:14px}
 .row{display:flex;gap:6px;margin-bottom:10px}input{flex:1;border:1px solid #dfd4c0;border-radius:8px;padding:7px 10px;font-size:13px;outline:none}
-ul{list-style:none;display:flex;flex-direction:column;gap:6px}li{display:flex;align-items:center;gap:8px;font-size:13px;padding:6px 8px;background:#faf7f0;border-radius:8px;cursor:pointer}
+ul{list-style:none;display:flex;flex-direction:column;gap:6px;max-height:160px;overflow-y:auto}li{display:flex;align-items:center;gap:8px;font-size:13px;padding:6px 8px;background:#faf7f0;border-radius:8px;cursor:pointer}
 li.done{text-decoration:line-through;opacity:.5}
 </style></head><body>
 <div class="box"><div class="tabs"><button class="on" onclick="setM(25,this)">专注 25 分钟</button><button onclick="setM(5,this)">短休 5 分钟</button></div>
@@ -147,15 +268,18 @@ li.done{text-decoration:line-through;opacity:.5}
 <div class="ctrl"><button class="go" id="btn" onclick="toggle()">开始专注</button><button onclick="reset()">重置</button></div>
 <div class="todo"><div class="row"><input id="inp" placeholder="写下当前要完成的小目标…"><button onclick="add()" style="background:#261f18;color:#f5ebd6;border:none;border-radius:8px;padding:0 12px;cursor:pointer">添加</button></div><ul id="ul"></ul></div></div>
 <script>
-let base=1500,left=1500,tid=null,todos=JSON.parse(localStorage.getItem('delphi_seed_pomo')||'["完成今天的核心开发任务","整理项目演示文档"]');
+let base=1500,left=1500,tid=null,todos=['完成今天的核心开发任务','整理项目演示文档'];
+try{const raw=localStorage.getItem('delphi_seed_pomo');if(raw)todos=JSON.parse(raw)}catch(_){}
+function persistTodos(){try{localStorage.setItem('delphi_seed_pomo',JSON.stringify(todos))}catch(_){}if(window.DelphiApp&&window.DelphiApp.storage)window.DelphiApp.storage.set('todos',todos).catch(()=>{})}
 function fmt(s){return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
 function sync(){document.getElementById('t').textContent=fmt(left)}
 function setM(m,b){clearInterval(tid);tid=null;base=m*60;left=base;document.getElementById('btn').textContent='开始专注';document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');sync()}
 function toggle(){if(tid){clearInterval(tid);tid=null;document.getElementById('btn').textContent='继续'}else{document.getElementById('btn').textContent='暂停';tid=setInterval(()=>{if(left>0){left--;sync()}else{clearInterval(tid);tid=null;document.getElementById('btn').textContent='完成'}},1000)}}
 function reset(){clearInterval(tid);tid=null;left=base;document.getElementById('btn').textContent='开始专注';sync()}
-function renderTodos(){const ul=document.getElementById('ul');ul.innerHTML='';todos.forEach((x,i)=>{const li=document.createElement('li');if(x.startsWith('✓ '))li.className='done';li.textContent=x;li.onclick=()=>{todos[i]=x.startsWith('✓ ')?x.slice(2):'✓ '+x;localStorage.setItem('delphi_seed_pomo',JSON.stringify(todos));renderTodos()};ul.appendChild(li)})}
-function add(){const v=document.getElementById('inp').value.trim();if(!v)return;todos.unshift(v);document.getElementById('inp').value='';localStorage.setItem('delphi_seed_pomo',JSON.stringify(todos));renderTodos()}
+function renderTodos(){const ul=document.getElementById('ul');ul.innerHTML='';todos.forEach((x,i)=>{const li=document.createElement('li');if(x.startsWith('✓ '))li.className='done';li.textContent=x;li.onclick=()=>{todos[i]=x.startsWith('✓ ')?x.slice(2):'✓ '+x;persistTodos();renderTodos()};ul.appendChild(li)})}
+function add(){const v=document.getElementById('inp').value.trim();if(!v)return;todos.unshift(v);document.getElementById('inp').value='';persistTodos();renderTodos()}
 sync();renderTodos();
+if(window.DelphiApp&&window.DelphiApp.storage){window.DelphiApp.storage.get('todos',null).then(list=>{if(Array.isArray(list)&&list.length){todos=list;renderTodos()}}).catch(()=>{})}
 </script></body></html>"""
 
 _SEED_WHEEL_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -182,6 +306,28 @@ draw();
 
 def _build_seed_comments(seed_id: str, now: str) -> list[dict[str, Any]]:
     presets: dict[str, list[dict[str, Any]]] = {
+        "seed-olympus-gomoku": [
+            {
+                "id": "sc_gomoku_1",
+                "author_id": "seed-hypatia",
+                "author_name": "Hypatia",
+                "author_color": "#2E4A62",
+                "content": "点「创建房间」把 4 位房间号发给舍友，手机和电脑直接跨设备联机下棋，延迟超低！",
+                "created_at": now,
+                "base_likes": 9,
+                "likes": [],
+            },
+            {
+                "id": "sc_gomoku_2",
+                "author_id": "seed-aurelius",
+                "author_name": "Aurelius",
+                "author_color": "#8C3B2B",
+                "content": "一个人的时候也能切单人 AI 练习，胜场还会自动同步到全服排行榜。",
+                "created_at": now,
+                "base_likes": 5,
+                "likes": [],
+            },
+        ],
         "seed-neon-snake": [
             {
                 "id": "cmt-seed-snake-1",
@@ -283,6 +429,20 @@ def _build_seed_comments(seed_id: str, now: str) -> list[dict[str, Any]]:
 
 
 _SEED_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "seed-olympus-gomoku",
+        "title": "奥林匹斯联机五子棋",
+        "description": "支持 4 位房间号跨设备双人在线实时对战，也内置单人 AI 练习与全服胜场排行榜。",
+        "category": "game",
+        "tag": "双人联机",
+        "accent": "#5C4328",
+        "cover_url": "/assets/covers/game-gomoku.svg",
+        "author_id": "seed-aurelius",
+        "author_name": "Aurelius",
+        "plays": 142,
+        "base_likes": 29,
+        "html": _SEED_GOMOKU_HTML,
+    },
     {
         "id": "seed-neon-snake",
         "title": "星际霓虹贪吃蛇",
@@ -440,7 +600,15 @@ class MarketManager:
                     "is_seed": True,
                 }
             )
-        self._save({"items": items, "history": {}, "notifications": {}, "notified_users": []})
+        self._save(
+            {
+                "seed_version": _SEED_SCHEMA_VERSION,
+                "items": items,
+                "history": {},
+                "notifications": {},
+                "notified_users": [],
+            }
+        )
 
     def _load(self) -> dict[str, Any]:
         self._ensure_seeded()
@@ -461,12 +629,16 @@ class MarketManager:
                     data["notified_users"] = []
                     dirty = True
 
-                # 兼容旧版 market.json：自动补全预置封面与初始评论
+                # 兼容旧版 market.json：自动补全预置封面、初始评论，并在 seed_version 升级时刷新内置种子 HTML 与新预置作品
                 now = _now_iso()
+                seed_by_id = {s["id"]: s for s in _SEED_CATALOG}
+                need_seed_upgrade = int(data.get("seed_version") or 1) < _SEED_SCHEMA_VERSION
+                existing_ids: set[str] = set()
                 for it in data["items"]:
                     if not isinstance(it, dict):
                         continue
                     sid = it.get("id", "")
+                    existing_ids.add(sid)
                     if not it.get("cover_url") and sid in _SEED_COVER_MAP:
                         it["cover_url"] = _SEED_COVER_MAP[sid]
                         it["cover_source"] = "seed"
@@ -474,6 +646,41 @@ class MarketManager:
                     if "comments" not in it:
                         it["comments"] = _build_seed_comments(sid, now) if sid in _SEED_COVER_MAP else []
                         dirty = True
+                    if need_seed_upgrade and sid in seed_by_id:
+                        (self.apps_dir / f"{sid}.html").write_text(seed_by_id[sid]["html"], encoding="utf-8")
+
+                if need_seed_upgrade:
+                    new_seeds: list[dict[str, Any]] = []
+                    for seed in _SEED_CATALOG:
+                        if seed["id"] not in existing_ids:
+                            (self.apps_dir / f"{seed['id']}.html").write_text(seed["html"], encoding="utf-8")
+                            new_seeds.append(
+                                {
+                                    "id": seed["id"],
+                                    "title": seed["title"],
+                                    "description": seed["description"],
+                                    "category": seed["category"],
+                                    "tag": seed["tag"],
+                                    "accent": seed["accent"],
+                                    "cover_url": seed["cover_url"],
+                                    "cover_source": "seed",
+                                    "author_id": seed["author_id"],
+                                    "author_name": seed["author_name"],
+                                    "source_project_id": None,
+                                    "created_at": now,
+                                    "updated_at": now,
+                                    "plays": seed["plays"],
+                                    "base_likes": seed["base_likes"],
+                                    "likes": [],
+                                    "favorites": [],
+                                    "comments": _build_seed_comments(seed["id"], now),
+                                    "is_seed": True,
+                                }
+                            )
+                    if new_seeds:
+                        data["items"] = new_seeds + data["items"]
+                    data["seed_version"] = _SEED_SCHEMA_VERSION
+                    dirty = True
                 if dirty:
                     self._save(data)
                 return data

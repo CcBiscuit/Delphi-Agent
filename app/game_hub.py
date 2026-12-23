@@ -436,11 +436,15 @@ class _GameRoom:
     game_id: str
     room_code: str
     max_players: int = 2
+    creator_ip: str = ""
     created_at: float = field(default_factory=time.monotonic)
     peers: dict[str, _RoomPeer] = field(default_factory=dict)
 
     def roster(self) -> list[dict[str, Any]]:
         return [p.public_info() for p in sorted(self.peers.values(), key=lambda x: x.player_index)]
+
+
+MAX_ROOMS_PER_IP = 6
 
 
 class GameRoomManager:
@@ -459,26 +463,32 @@ class GameRoomManager:
         player_name: str,
         websocket: WebSocket,
         max_players: int = 2,
+        client_ip: str = "",
     ) -> tuple[_GameRoom, _RoomPeer]:
         clean_gid = sanitize_game_id(game_id)
         clean_code = sanitize_room_code(room_code)
         cap = max(2, min(MAX_ROOM_PLAYERS, int(max_players or 2)))
         clean_pid = (player_id or f"p_{secrets.token_hex(4)}").strip()[:48]
         clean_name = (player_name or "旅人").strip()[:24] or "旅人"
+        clean_ip = (client_ip or "").strip()[:64]
 
         async with self._lock:
             key = (clean_gid, clean_code)
             room = self._rooms.get(key)
             if room is None:
+                now_m = time.monotonic()
                 if len(self._rooms) >= MAX_ACTIVE_ROOMS:
                     # 回收最老的空房或超过 2 小时的僵尸房
-                    now_m = time.monotonic()
                     stale = [k for k, r in self._rooms.items() if not r.peers or (now_m - r.created_at) > 7200]
                     for k in stale:
                         self._rooms.pop(k, None)
                     if len(self._rooms) >= MAX_ACTIVE_ROOMS:
                         raise RuntimeError("当前活跃联机房间已达上限，请稍后再试")
-                room = _GameRoom(game_id=clean_gid, room_code=clean_code, max_players=cap)
+                if clean_ip and clean_ip != "unknown":
+                    ip_rooms = sum(1 for r in self._rooms.values() if r.creator_ip == clean_ip and r.peers)
+                    if ip_rooms >= MAX_ROOMS_PER_IP:
+                        raise RuntimeError(f"当前网络同时开启的联机房间过多（上限 {MAX_ROOMS_PER_IP} 个），请关闭旧房间后再试")
+                room = _GameRoom(game_id=clean_gid, room_code=clean_code, max_players=cap, creator_ip=clean_ip)
                 self._rooms[key] = room
 
             # 同 player_id 重连：替换旧连接

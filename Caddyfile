@@ -1,9 +1,16 @@
 {$DELPHI_DOMAIN:localhost} {
 	encode zstd gzip
 
+	# 网关层硬限制请求体上限，防止无 Content-Length 的 chunked 超大包 DoS
+	request_body {
+		max_size 5MB
+	}
+
 	reverse_proxy delphi:8000 {
 		# 关闭响应缓冲，确保 AI 生成时的 SSE 流式事件实时推送到浏览器
 		flush_interval -1
+		# 由反代强制覆写 X-Real-IP，杜绝客户端伪造 X-Forwarded-For 绕过限流与每日免费额度
+		header_up X-Real-IP {remote_host}
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Forwarded-Host {host}
 	}

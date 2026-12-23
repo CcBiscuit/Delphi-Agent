@@ -883,12 +883,26 @@ def run_all_tests() -> None:
             assert client.delete("/api/apps/market:seed-ledger/storage/bills", headers=alice_headers).status_code == 200
             assert client.get("/api/apps/market:seed-ledger/storage/bills", headers=alice_headers).json()["exists"] is False
             print("[PASS] 21. 自定义单位倒序榜（秒/步/胜）与软件/游戏通用云端防丢存档 SDK 通过")
+
+            # 22. 内置双人联机五子棋、新窗口 SDK 身份一致/全服榜浮钮、静态强缓存与 XFF 防伪造
+            r_gomoku_html = client.get("/market-play/seed-olympus-gomoku/")
+            assert r_gomoku_html.status_code == 200
+            assert "window.DelphiGame.room.create" in r_gomoku_html.text
+            assert "delphi_guest_id_v1" in r_gomoku_html.text
+            assert "SHOW_LB_PILL = true" in r_gomoku_html.text
+            r_gomoku_cov = client.get("/assets/covers/game-gomoku.svg")
+            assert r_gomoku_cov.status_code == 200 and "max-age=604800" in (r_gomoku_cov.headers.get("cache-control") or "")
+            # 验证 _extract_client_ip 拒信非私网客户端伪造的 X-Forwarded-For，并信任反代注入的 X-Real-IP
+            assert app_main._extract_client_ip("198.51.100.9", {"x-forwarded-for": "1.2.3.4"}) == "198.51.100.9"
+            assert app_main._extract_client_ip("172.18.0.2", {"x-real-ip": "203.0.113.8", "x-forwarded-for": "1.2.3.4, 203.0.113.8"}) == "203.0.113.8"
+            assert app_main._extract_client_ip("172.18.0.2", {"x-forwarded-for": "1.2.3.4, 203.0.113.9"}) == "203.0.113.9"
+            print("[PASS] 22. 内置双人联机五子棋、新窗口全服榜浮钮、静态资源强缓存与反代 XFF 防伪造通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
             app_main.app_storage_mgr = orig_app_storage
 
-        print("\n全部 21 项冒烟验收测试通过！")
+        print("\n全部 22 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent
