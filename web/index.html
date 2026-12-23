@@ -296,6 +296,77 @@
       transform: translateY(0);
     }
 
+    .no-scrollbar {
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    @media (hover: none) {
+      [data-tip]::after {
+        display: none !important;
+      }
+    }
+
+    /* 移动端防按钮折行与导航单行自适应优化 */
+    @media (max-width: 767px) {
+      .market-tabs-bar {
+        flex-direction: column-reverse;
+        align-items: stretch;
+        gap: 8px;
+        padding: 0;
+      }
+      .market-tabs-group {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        gap: 5px;
+        padding-bottom: 1px;
+      }
+      .market-tabs-group::-webkit-scrollbar {
+        display: none;
+      }
+      .market-tab-btn {
+        white-space: nowrap;
+        flex-shrink: 0;
+        padding: 8px 12px 9px;
+        font-size: 12px;
+        gap: 5px;
+      }
+      #settingsNavPanel {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+      }
+      #settingsNavPanel::-webkit-scrollbar {
+        display: none;
+      }
+      #settingsNavPanel > div {
+        display: contents;
+      }
+      #settingsNavPanel .settings-nav-section-label {
+        display: none;
+      }
+      #settingsNavPanel .settings-nav-group {
+        display: contents;
+      }
+      #settingsNavPanel .settings-nav-btn {
+        width: auto !important;
+        flex-shrink: 0;
+        white-space: nowrap;
+        padding: 7px 11px;
+        gap: 6px;
+      }
+    }
+
     /* 统一极简图标按钮 + 全站弹性按压质感 */
     button, .tree-item, a[class*="rounded"] {
       transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.2s ease, filter 0.15s ease;
@@ -1590,28 +1661,28 @@
   <div id="mainStage" class="flex-1 flex flex-col min-w-0 h-full">
 
     <!-- 顶部水平壳栏（紧致 44px，与左侧边栏自然连成 L 形一体外壳，紧贴下方浮岛画布） -->
-    <header id="appHeader" class="h-11 pl-2 pr-3 flex items-center justify-between gap-2.5 shrink-0" style="background:transparent;">
-      <div class="flex items-center gap-2 min-w-0">
-        <button id="expandSidebarBtn" onclick="toggleSidebar()" data-tip="展开侧栏" class="hidden icon-btn !w-7 !h-7 !rounded-lg">
+    <header id="appHeader" class="h-11 px-2 sm:pl-2 sm:pr-3 flex items-center justify-between gap-1.5 sm:gap-2.5 shrink-0" style="background:transparent;">
+      <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <button id="expandSidebarBtn" onclick="toggleSidebar()" data-tip="展开侧栏" class="hidden icon-btn !w-7 !h-7 !rounded-lg shrink-0">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
         </button>
-        <button id="intentBackBtn" onclick="goHome()" data-tip="返回首页" class="hidden icon-btn !w-7 !h-7 !rounded-lg">
+        <button id="intentBackBtn" onclick="goHome()" data-tip="返回首页" class="hidden icon-btn !w-7 !h-7 !rounded-lg shrink-0">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
         </button>
-        <h1 id="headerTitle" class="text-[14px] font-semibold truncate max-w-[200px] sm:max-w-xs" style="color:var(--ink);">首页</h1>
+        <h1 id="headerTitle" class="text-[14px] font-semibold truncate max-w-[110px] sm:max-w-xs" style="color:var(--ink);">首页</h1>
         <span id="versionBadge" class="hidden font-mono-tech text-[11px] px-2 py-0.5 rounded-full shrink-0" style="background:rgba(255,255,255,0.78); color:#7C6A52;">v0</span>
       </div>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <!-- 工作台专属控制组（柔和圆角胶囊，去掉繁杂硬竖线） -->
-        <div id="workspaceToolbar" class="hidden items-center gap-2">
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <!-- 工作台专属控制组（移动端由下方 #mobileWorkspaceTabs 承接预览/代码切换，顶部不再重复挤占） -->
+        <div id="workspaceToolbar" class="hidden items-center gap-1.5 sm:gap-2">
           <div id="guidePreviewControls" class="flex items-center gap-1.5">
-            <div class="flex p-0.5 rounded-xl" style="background:rgba(255,255,255,0.52);">
-              <button id="tabPreviewBtn" onclick="switchRightTab('preview')" data-tip="预览" class="h-6 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg transition">
+            <div class="hidden md:flex p-0.5 rounded-xl" style="background:rgba(255,255,255,0.52);">
+              <button id="tabPreviewBtn" onclick="switchRightTab('preview')" data-tip="预览" class="h-6 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg transition whitespace-nowrap">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.5"/></svg>
                 <span class="hidden sm:inline">预览</span>
               </button>
-              <button id="tabCodeBtn" onclick="switchRightTab('code')" data-tip="代码" class="h-6 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg transition">
+              <button id="tabCodeBtn" onclick="switchRightTab('code')" data-tip="代码" class="h-6 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg transition whitespace-nowrap">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 5l-4 14"/></svg>
                 <span class="hidden sm:inline">代码</span>
               </button>
@@ -1626,7 +1697,7 @@
               </button>
             </div>
 
-            <select id="versionSelect" onchange="onSelectVersion(this.value)" data-tip="历史版本" class="hidden h-7 leading-none text-xs font-mono-tech rounded-xl px-2 focus:outline-none max-w-[168px] truncate whitespace-nowrap" style="background:rgba(255,255,255,0.78); color:var(--ink);">
+            <select id="versionSelect" onchange="onSelectVersion(this.value)" data-tip="历史版本" class="hidden h-7 leading-none text-xs font-mono-tech rounded-xl px-1.5 sm:px-2 focus:outline-none max-w-[78px] sm:max-w-[168px] truncate whitespace-nowrap" style="background:rgba(255,255,255,0.78); color:var(--ink);">
             </select>
           </div>
 
@@ -1637,16 +1708,16 @@
             <button onclick="downloadCode()" data-tip="下载文件" class="hidden md:inline-flex icon-btn !w-7 !h-7 !rounded-lg">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
             </button>
-            <button id="topPublishBtn" onclick="openDeployModal()" class="ml-0.5 h-7 inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-xl transition hover:brightness-110" style="background:var(--terracotta); color:#FFFDF9;">
-              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-5 5m5-5l5 5"/></svg>
+            <button id="topPublishBtn" onclick="openDeployModal()" class="ml-0.5 h-7 inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 text-xs font-medium rounded-xl transition hover:brightness-110 whitespace-nowrap shrink-0" style="background:var(--terracotta); color:#FFFDF9;">
+              <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-5 5m5-5l5 5"/></svg>
               <span>发布</span>
             </button>
           </div>
         </div>
 
-        <!-- 右上角全局工具：教程 + 通知铃铛 + 登录/注册（登录后原地替换为账户头像与下拉菜单） -->
-        <div class="flex items-center gap-1.5 shrink-0">
-          <div id="guideSettingsControls" class="flex items-center gap-1">
+        <!-- 右上角全局工具：教程 + 私信 + 通知铃铛 + 登录/注册（登录后原地替换为账户头像与下拉菜单） -->
+        <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div id="guideSettingsControls" class="flex items-center gap-0.5 sm:gap-1">
             <button id="headerTutorialBtn" onclick="dismissTutorialPointerHint(); openTutorialModal(0)" data-tip="使用教程" class="inline-flex icon-btn !w-7 !h-7 !rounded-lg">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 016.5 3H20v17H6.5A2.5 2.5 0 004 22V5.5z"/><path stroke-linecap="round" d="M8 7h8M8 11h6"/></svg>
             </button>
@@ -1660,8 +1731,8 @@
             </button>
           </div>
 
-          <button id="headerAuthBtn" type="button" onclick="openAuthView()" class="h-7 px-3 text-xs font-medium rounded-xl transition hover:brightness-110 shrink-0" style="background:var(--ink); color:#FAF6ED;">
-            登录 / 注册
+          <button id="headerAuthBtn" type="button" onclick="openAuthView()" class="h-7 px-2.5 sm:px-3 text-xs font-medium rounded-xl transition hover:brightness-110 shrink-0 whitespace-nowrap" style="background:var(--ink); color:#FAF6ED;">
+            登录<span class="hidden sm:inline"> / 注册</span>
           </button>
 
           <!-- 已登录时替代“登录 / 注册”的右上角精致头像入口 -->
@@ -1733,17 +1804,17 @@
             </div>
           </div>
 
-          <div id="guideHomeIntentBtns" class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-            <button id="homeGameBtn" onclick="openIntentGallery('game')" class="px-4 py-2 text-xs font-medium rounded-full border transition hover:bg-white hover:shadow-sm" style="background:rgba(255,255,255,0.82); border-color:var(--hairline-strong); color:var(--ink);">
+          <div id="guideHomeIntentBtns" class="mt-5 grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center gap-2 sm:gap-2.5 w-full sm:w-auto">
+            <button id="homeGameBtn" onclick="openIntentGallery('game')" class="px-3.5 sm:px-4 py-2 text-xs font-medium rounded-full border transition hover:bg-white hover:shadow-sm whitespace-nowrap text-center" style="background:rgba(255,255,255,0.82); border-color:var(--hairline-strong); color:var(--ink);">
               制作小游戏
             </button>
-            <button onclick="openIntentGallery('app')" class="px-4 py-2 text-xs font-medium rounded-full border transition hover:bg-white hover:shadow-sm" style="background:rgba(255,255,255,0.82); border-color:var(--hairline-strong); color:var(--ink);">
+            <button onclick="openIntentGallery('app')" class="px-3.5 sm:px-4 py-2 text-xs font-medium rounded-full border transition hover:bg-white hover:shadow-sm whitespace-nowrap text-center" style="background:rgba(255,255,255,0.82); border-color:var(--hairline-strong); color:var(--ink);">
               制作轻量 App
             </button>
-            <button onclick="openMarketView()" class="px-4 py-2 text-xs font-medium rounded-full border transition hover:bg-white hover:shadow-sm" style="background:rgba(255,255,255,0.82); border-color:var(--hairline-strong); color:var(--terracotta);">
+            <button onclick="openMarketView()" class="px-3.5 sm:px-4 py-2 text-xs font-medium rounded-full border transition hover:bg-white hover:shadow-sm whitespace-nowrap text-center" style="background:rgba(255,255,255,0.82); border-color:var(--hairline-strong); color:var(--terracotta);">
               逛逛作品市场
             </button>
-            <button onclick="openTutorialModal(0)" class="px-4 py-2 text-xs font-medium rounded-full border transition hover:bg-white" style="background:rgba(255,255,255,0.55); border-color:var(--hairline); color:var(--ink-muted);">
+            <button onclick="openTutorialModal(0)" class="px-3.5 sm:px-4 py-2 text-xs font-medium rounded-full border transition hover:bg-white whitespace-nowrap text-center" style="background:rgba(255,255,255,0.55); border-color:var(--hairline); color:var(--ink-muted);">
               快速入门教程
             </button>
           </div>
@@ -1789,7 +1860,7 @@
             <h3 id="intentGalleryTitle" class="text-sm font-semibold" style="color:var(--ink);">精选游戏示例</h3>
             <span class="text-xs" style="color:var(--ink-muted);">向下滚动查看更多模板</span>
           </div>
-          <div id="intentCategoryTabs" class="flex flex-wrap items-center gap-2"></div>
+          <div id="intentCategoryTabs" class="flex items-center gap-2 overflow-x-auto no-scrollbar flex-nowrap sm:flex-wrap pb-1"></div>
           <div id="intentTemplateGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1"></div>
         </section>
 
@@ -1913,14 +1984,14 @@
 
           <div class="composer-card rounded-2xl border transition" style="background:#FFFFFF; border-color:var(--hairline-strong); box-shadow:0 4px 18px rgba(38,31,24,0.04);">
             <textarea id="promptInput" rows="2" onkeydown="handleComposerKeydown(event, 'workspace')" placeholder="向 Pythia 提出修改或新功能…" class="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm placeholder-[#A89B89] focus:outline-none leading-relaxed" style="color:var(--ink);"></textarea>
-            <div class="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1">
-                <button data-mode="auto" onclick="setMode('auto')" class="mode-btn px-2 py-1 text-[11.5px] font-medium rounded-md transition">自动</button>
-                <button data-mode="game" onclick="setMode('game')" class="mode-btn px-2 py-1 text-[11.5px] font-medium rounded-md transition">小游戏</button>
-                <button data-mode="app" onclick="setMode('app')" class="mode-btn px-2 py-1 text-[11.5px] font-medium rounded-md transition">轻量 App</button>
+            <div class="px-2.5 sm:px-3 pb-2.5 pt-1 flex items-center justify-between gap-1.5 sm:gap-2">
+              <div class="flex items-center gap-0.5 sm:gap-1 shrink-0">
+                <button data-mode="auto" onclick="setMode('auto')" class="mode-btn px-1.5 sm:px-2 py-1 text-[11.5px] font-medium rounded-md transition whitespace-nowrap shrink-0">自动</button>
+                <button data-mode="game" onclick="setMode('game')" class="mode-btn px-1.5 sm:px-2 py-1 text-[11.5px] font-medium rounded-md transition whitespace-nowrap shrink-0">小游戏</button>
+                <button data-mode="app" onclick="setMode('app')" class="mode-btn px-1.5 sm:px-2 py-1 text-[11.5px] font-medium rounded-md transition whitespace-nowrap shrink-0">轻量 App</button>
               </div>
-              <div class="flex items-center gap-1.5">
-                <span id="streamStatus" class="text-[11px] truncate max-w-[100px] pythia-hand" style="color:var(--ink-muted);"></span>
+              <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                <span id="streamStatus" class="hidden sm:inline text-[11px] truncate max-w-[100px] pythia-hand" style="color:var(--ink-muted);"></span>
                 <button id="icarusToggleBtn" type="button" onclick="toggleIcarusWidget()" data-tip="羽翼小憩" data-tip-pos="top" class="icon-btn !w-7 !h-7" style="color:var(--gold);">
                   <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M3 16c3.5-6.5 9-10 17-10-1.5 4.2-4.8 7.5-9.2 9.2L7 17.5 3 16z"/>
@@ -1949,21 +2020,21 @@
 
       <!-- 右侧预览 / 代码区（柔和圆角微边，近似相融） -->
       <section id="workspaceRightPane" class="hidden md:flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden canvas-surface parthenon-backdrop">
-        <div id="errorBanner" class="hidden border-b px-4 py-2.5 flex items-center justify-between gap-3 shrink-0" style="background:#FAF0EE; border-color:rgba(158,52,43,0.22);">
+        <div id="errorBanner" class="hidden border-b px-3.5 sm:px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 shrink-0" style="background:#FAF0EE; border-color:rgba(158,52,43,0.22);">
           <div class="min-w-0 flex-1">
             <div class="text-xs font-semibold flex items-center gap-2" style="color:var(--cinnabar);">
-              <span>页面运行遇到问题</span>
-              <span id="autoFixCountBadge" class="hidden text-[11px] px-1.5 py-0.5 rounded border" style="background:#FFF8F7; border-color:rgba(158,52,43,0.28); color:var(--cinnabar);"></span>
+              <span class="whitespace-nowrap">页面运行遇到问题</span>
+              <span id="autoFixCountBadge" class="hidden text-[11px] px-1.5 py-0.5 rounded border whitespace-nowrap" style="background:#FFF8F7; border-color:rgba(158,52,43,0.28); color:var(--cinnabar);"></span>
             </div>
             <div id="errorBannerText" class="text-xs truncate mt-0.5 font-mono-tech" style="color:#7C2B23;"></div>
           </div>
-          <div class="flex items-center gap-2.5 shrink-0">
-            <label class="flex items-center gap-1.5 text-xs cursor-pointer select-none" style="color:#7C2B23;">
+          <div class="flex items-center justify-end gap-2 sm:gap-2.5 shrink-0">
+            <label class="flex items-center gap-1.5 text-xs cursor-pointer select-none whitespace-nowrap" style="color:#7C2B23;">
               <input id="autoFixToggle" type="checkbox" class="accent-[#8C3B2B]" />
               <span>自动尝试修复</span>
             </label>
-            <button onclick="triggerRuntimeFix()" class="px-3 py-1 text-xs font-medium rounded-lg transition hover:brightness-110" style="background:var(--terracotta); color:#FFFDF9;">一键修复</button>
-            <button onclick="hideErrorBanner()" data-tip="关闭" class="text-base leading-none px-1 hover:opacity-70" style="color:var(--cinnabar);">×</button>
+            <button onclick="triggerRuntimeFix()" class="px-3 py-1 text-xs font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap shrink-0" style="background:var(--terracotta); color:#FFFDF9;">一键修复</button>
+            <button onclick="hideErrorBanner()" data-tip="关闭" class="text-base leading-none px-1 hover:opacity-70 shrink-0" style="color:var(--cinnabar);">×</button>
           </div>
         </div>
 
@@ -2019,10 +2090,10 @@
     <!-- 视图 4：作品市场（推荐 / 搜索 / 发布管理 / 收藏 / 点赞 / 足迹） -->
     <!-- ======================================================= -->
     <main id="marketView" class="hidden flex-1 overflow-y-auto scroll-thin canvas-surface parthenon-backdrop">
-      <div class="max-w-6xl mx-auto px-6 py-8 space-y-6">
-        <div class="flex flex-wrap items-end justify-between gap-4">
+      <div class="max-w-6xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
+        <div class="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
           <div>
-            <h2 class="text-2xl font-semibold tracking-tight" style="color:var(--ink);">Delphi 作品市场</h2>
+            <h2 class="text-xl sm:text-2xl font-semibold tracking-tight" style="color:var(--ink);">Delphi 作品市场</h2>
             <p class="text-xs mt-1" style="color:var(--ink-muted);">试玩社区精选小游戏与轻量应用，支持点赞、收藏、足迹回看，喜欢的作品还能一键改编</p>
           </div>
           <div class="flex items-center gap-2 w-full sm:w-auto">
@@ -2030,7 +2101,7 @@
               <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style="color:var(--ink-muted);" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/></svg>
               <input id="marketSearchInput" type="text" oninput="debouncedLoadMarket()" placeholder="搜索作品、作者或标签…" class="w-full pl-9 pr-3 py-2 text-xs rounded-xl border focus:outline-none" style="background:#FFFFFF; border-color:var(--hairline-strong); color:var(--ink);" />
             </div>
-            <button onclick="openPublishQuickTip()" class="px-3.5 py-2 text-xs font-medium rounded-xl transition hover:brightness-110 shrink-0" style="background:var(--terracotta); color:#FFFDF9;">
+            <button onclick="openPublishQuickTip()" class="px-3.5 py-2 text-xs font-medium rounded-xl transition hover:brightness-110 shrink-0 whitespace-nowrap" style="background:var(--terracotta); color:#FFFDF9;">
               发布作品
             </button>
           </div>
@@ -2046,10 +2117,10 @@
               <button data-mtab="likes" onclick="switchMarketTab('likes')" class="market-tab-btn">我的点赞</button>
               <button data-mtab="history" onclick="switchMarketTab('history')" class="market-tab-btn">浏览足迹</button>
             </div>
-            <div class="flex items-center gap-1 p-0.5 mb-2 rounded-lg border" style="background:var(--surface-soft); border-color:var(--hairline);">
-              <button data-mcat="all" onclick="switchMarketCategory('all')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition">全部</button>
-              <button data-mcat="game" onclick="switchMarketCategory('game')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition">小游戏</button>
-              <button data-mcat="app" onclick="switchMarketCategory('app')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition">轻量 App</button>
+            <div class="flex items-center gap-1 p-0.5 md:mb-2 rounded-lg border self-start md:self-auto shrink-0" style="background:var(--surface-soft); border-color:var(--hairline);">
+              <button data-mcat="all" onclick="switchMarketCategory('all')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition whitespace-nowrap">全部</button>
+              <button data-mcat="game" onclick="switchMarketCategory('game')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition whitespace-nowrap">小游戏</button>
+              <button data-mcat="app" onclick="switchMarketCategory('app')" class="market-cat-btn px-2.5 py-1 text-xs rounded-md transition whitespace-nowrap">轻量 App</button>
             </div>
           </div>
 
@@ -2065,18 +2136,20 @@
   </div>
 
   <!-- ======================================================= -->
-  <!-- 视图 5：独立全屏设置页（仿 Atoms 图 8 清爽双栏卡片布局） -->
+  <!-- 视图 5：独立全屏设置页（桌面双栏卡片 / 移动端顶部单行横滑页签） -->
   <!-- ======================================================= -->
-  <div id="settingsView" class="hidden fixed inset-0 z-40 flex app-shell">
-    <aside class="w-60 shrink-0 flex flex-col px-3 py-4" style="background:transparent;">
-      <button onclick="closeSettingsView()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-xl hover:bg-white/60 transition self-start" style="color:var(--ink-secondary);">
-        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
-        <span>返回</span>
-      </button>
+  <div id="settingsView" class="hidden fixed inset-0 z-40 flex flex-col md:flex-row app-shell">
+    <aside class="w-full md:w-60 shrink-0 flex flex-col px-3 pt-3 pb-2 md:py-4 border-b md:border-b-0" style="background:transparent; border-color:var(--hairline);">
+      <div class="flex items-center justify-between md:block mb-2 md:mb-0">
+        <button onclick="closeSettingsView()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-xl hover:bg-white/60 transition self-start whitespace-nowrap" style="color:var(--ink-secondary);">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+          <span>返回</span>
+        </button>
+        <h2 class="px-2 md:mt-3 md:mb-3 text-base md:text-lg font-semibold" style="color:var(--ink);">设置</h2>
+        <span class="w-12 md:hidden"></span>
+      </div>
 
-      <h2 class="px-2 mt-3 mb-3 text-lg font-semibold" style="color:var(--ink);">设置</h2>
-
-      <div class="px-2.5 py-2 mb-4 rounded-2xl flex items-center gap-2.5" style="background:rgba(255,255,255,0.82); box-shadow:0 1px 4px rgba(38,31,24,0.04);">
+      <div class="hidden md:flex px-2.5 py-2 mb-4 rounded-2xl items-center gap-2.5" style="background:rgba(255,255,255,0.82); box-shadow:0 1px 4px rgba(38,31,24,0.04);">
         <div id="settingsSideAvatar" class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold text-white shrink-0" style="background:var(--terracotta);">D</div>
         <div class="min-w-0">
           <div id="settingsSideName" class="text-xs font-medium truncate" style="color:var(--ink);">Delphi 创作者</div>
@@ -2084,50 +2157,50 @@
         </div>
       </div>
 
-      <nav id="settingsNavPanel" class="space-y-4 flex-1 overflow-y-auto scroll-thin">
+      <nav id="settingsNavPanel" class="md:space-y-4 md:flex-1 overflow-y-auto scroll-thin">
         <div>
-          <div class="px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--ink-muted);">工作区</div>
-          <div class="space-y-0.5">
-            <button data-stab="workspace" onclick="switchSettingsTab('workspace')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition">
-              <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
+          <div class="settings-nav-section-label px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--ink-muted);">工作区</div>
+          <div class="settings-nav-group space-y-0.5">
+            <button data-stab="workspace" onclick="switchSettingsTab('workspace')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
+              <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
               <span>工作区管理</span>
             </button>
-            <button id="settingsNavModelBtn" data-stab="model" onclick="switchSettingsTab('model')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition">
-              <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
+            <button id="settingsNavModelBtn" data-stab="model" onclick="switchSettingsTab('model')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
+              <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
               <span>模型配置</span>
             </button>
           </div>
         </div>
 
         <div>
-          <div class="px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--ink-muted);">账户</div>
-          <div class="space-y-0.5">
-            <button data-stab="account" onclick="switchSettingsTab('account')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition">
-              <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path stroke-linecap="round" d="M4 20a8 8 0 0116 0"/></svg>
+          <div class="settings-nav-section-label px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--ink-muted);">账户</div>
+          <div class="settings-nav-group space-y-0.5">
+            <button data-stab="account" onclick="switchSettingsTab('account')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
+              <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path stroke-linecap="round" d="M4 20a8 8 0 0116 0"/></svg>
               <span>你的账户</span>
             </button>
-            <button data-stab="usage" onclick="switchSettingsTab('usage')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition">
-              <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19h16M7 15v-4M12 15V7M17 15v-6"/></svg>
+            <button data-stab="usage" onclick="switchSettingsTab('usage')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
+              <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19h16M7 15v-4M12 15V7M17 15v-6"/></svg>
               <span>用量</span>
             </button>
           </div>
         </div>
 
         <div>
-          <div class="px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--ink-muted);">偏好</div>
-          <div class="space-y-0.5">
-            <button id="settingsNavAppearanceBtn" data-stab="appearance" onclick="switchSettingsTab('appearance')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition">
-              <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3a9 9 0 100 18 2.5 2.5 0 010-5h1.5a4.5 4.5 0 000-9H12z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="8.5" r="1" fill="currentColor" stroke="none"/></svg>
+          <div class="settings-nav-section-label px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--ink-muted);">偏好</div>
+          <div class="settings-nav-group space-y-0.5">
+            <button id="settingsNavAppearanceBtn" data-stab="appearance" onclick="switchSettingsTab('appearance')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
+              <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3a9 9 0 100 18 2.5 2.5 0 010-5h1.5a4.5 4.5 0 000-9H12z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="8.5" r="1" fill="currentColor" stroke="none"/></svg>
               <span>外观</span>
             </button>
           </div>
         </div>
 
         <div id="settingsAdminSection" class="hidden">
-          <div class="px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--terracotta);">站点管理</div>
-          <div class="space-y-0.5">
-            <button id="settingsNavAdminBtn" data-stab="admin" onclick="switchSettingsTab('admin')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition">
-              <svg class="w-4 h-4 opacity-85" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M9.5 12l1.8 1.8L15 10"/></svg>
+          <div class="settings-nav-section-label px-2.5 pb-1.5 text-[11px] font-medium" style="color:var(--terracotta);">站点管理</div>
+          <div class="settings-nav-group space-y-0.5">
+            <button id="settingsNavAdminBtn" data-stab="admin" onclick="switchSettingsTab('admin')" class="settings-nav-btn w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition whitespace-nowrap">
+              <svg class="w-4 h-4 opacity-85 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M9.5 12l1.8 1.8L15 10"/></svg>
               <span>管理后台</span>
             </button>
           </div>
@@ -2135,7 +2208,7 @@
       </nav>
     </aside>
 
-    <div class="flex-1 my-2.5 mr-2.5 rounded-[20px] border overflow-y-auto scroll-thin px-8 sm:px-14 py-10" style="background:var(--canvas-bg); border-color:rgba(112,94,70,0.18); box-shadow:0 1px 2px rgba(38,31,24,0.05), 0 10px 28px -6px rgba(38,31,24,0.10), -5px 0 20px -6px rgba(38,31,24,0.08);">
+    <div class="flex-1 min-h-0 md:my-2.5 md:mr-2.5 md:rounded-[20px] md:border overflow-y-auto scroll-thin px-4 py-5 sm:px-8 md:px-14 md:py-10" style="background:var(--canvas-bg); border-color:rgba(112,94,70,0.18); box-shadow:0 1px 2px rgba(38,31,24,0.05), 0 10px 28px -6px rgba(38,31,24,0.10), -5px 0 20px -6px rgba(38,31,24,0.08);">
       <div id="settingsContent" class="max-w-2xl mx-auto"></div>
     </div>
   </div>
@@ -2168,29 +2241,30 @@
   <!-- ======================================================= -->
   <div id="marketPlayModal" class="hidden fixed inset-0 bg-[#1B1612]/55 backdrop-blur-[3px] flex items-center justify-center z-50 p-3 sm:p-4">
     <div class="w-full max-w-5xl h-[90vh] rounded-2xl border overflow-hidden flex flex-col shadow-2xl" style="background:#FFFFFF; border-color:var(--hairline-strong);">
-      <div class="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0" style="background:var(--canvas-bg); border-color:var(--hairline);">
-        <div class="min-w-0 flex items-center gap-2.5">
-          <div class="min-w-0">
+      <div class="px-3.5 sm:px-4 py-2.5 border-b flex flex-col md:flex-row md:items-center justify-between gap-2 shrink-0" style="background:var(--canvas-bg); border-color:var(--hairline);">
+        <div class="min-w-0 flex items-center justify-between gap-2 w-full md:w-auto md:flex-1">
+          <div class="min-w-0 flex-1">
             <div id="playModalTitle" class="text-sm font-semibold truncate" style="color:var(--ink);">作品试玩</div>
             <div id="playModalMeta" class="text-[11px] truncate" style="color:var(--ink-muted);"></div>
           </div>
+          <button onclick="closeMarketPlayModal()" data-tip="关闭" class="md:hidden icon-btn !w-7 !h-7 shrink-0">×</button>
         </div>
-        <div class="flex items-center gap-1.5 flex-wrap shrink-0">
-          <button id="playModalLikeBtn" onclick="toggleCurrentModalLike()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition" style="border-color:var(--hairline-strong); color:#6B5E4E;">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-7-4.5-9-9a5.2 5.2 0 019-3.4A5.2 5.2 0 0121 12c-2 4.5-9 9-9 9z"/></svg>
+        <div class="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar w-full md:w-auto shrink-0">
+          <button id="playModalLikeBtn" onclick="toggleCurrentModalLike()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:#6B5E4E;">
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-7-4.5-9-9a5.2 5.2 0 019-3.4A5.2 5.2 0 0121 12c-2 4.5-9 9-9 9z"/></svg>
             <span id="playModalLikeCount">0</span>
           </button>
-          <button id="playModalFavBtn" onclick="toggleCurrentModalFavorite()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition" style="border-color:var(--hairline-strong); color:#6B5E4E;">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5-4.7-4.6 6.5-.9L12 3z"/></svg>
+          <button id="playModalFavBtn" onclick="toggleCurrentModalFavorite()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:#6B5E4E;">
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5-4.7-4.6 6.5-.9L12 3z"/></svg>
             <span id="playModalFavCount">0</span>
           </button>
-          <button id="playModalCommentJumpBtn" onclick="scrollToModalComments()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12a8.5 8.5 0 01-12.5 7.5L3 21l1.5-5.2A8.5 8.5 0 1121 12z"/></svg>
+          <button id="playModalCommentJumpBtn" onclick="scrollToModalComments()" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white inline-flex items-center gap-1.5 transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12a8.5 8.5 0 01-12.5 7.5L3 21l1.5-5.2A8.5 8.5 0 1121 12z"/></svg>
             <span id="playModalCommentCount">评论</span>
           </button>
-          <button id="playModalRemixBtn" onclick="remixCurrentModalItem()" class="px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition" style="border-color:var(--hairline-strong); color:var(--ink);">基于此作品改编</button>
-          <a id="playModalOpenTab" href="#" target="_blank" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">新窗口</a>
-          <button onclick="closeMarketPlayModal()" data-tip="关闭" class="icon-btn">×</button>
+          <button id="playModalRemixBtn" onclick="remixCurrentModalItem()" class="px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink);"><span class="sm:hidden">改编</span><span class="hidden sm:inline">基于此作品改编</span></button>
+          <a id="playModalOpenTab" href="#" target="_blank" class="px-2.5 py-1.5 text-xs font-medium rounded-lg border hover:bg-white transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">新窗口</a>
+          <button onclick="closeMarketPlayModal()" data-tip="关闭" class="hidden md:inline-flex icon-btn shrink-0">×</button>
         </div>
       </div>
 
@@ -2307,7 +2381,7 @@
   </div>
 
   <div id="tutorialModal" class="hidden fixed inset-0 bg-[#1B1612]/48 backdrop-blur-[3px] flex items-center justify-center z-50 p-4">
-    <div class="parchment-sheet rounded-xl w-full max-w-xl p-7 sm:p-9 flex flex-col">
+    <div class="parchment-sheet rounded-xl w-full max-w-xl p-5 sm:p-9 flex flex-col">
       <div class="flex items-center justify-between pb-4 border-b" style="border-color:rgba(156,122,59,0.25);">
         <div class="flex items-center gap-2.5">
           <span class="text-sm font-semibold tracking-wider" style="color:var(--terracotta);">Delphi 快速上手</span>
@@ -2325,14 +2399,14 @@
           <div id="tutMaximZh" class="text-[11px] mt-0.5" style="color:#7E6C54;"></div>
         </div>
 
-        <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div class="flex flex-col sm:flex-row items-center justify-between gap-3">
           <div id="tutDots" class="flex items-center gap-1.5"></div>
-          <div class="flex items-center gap-2">
-            <button onclick="startGuidedTour(tutorialStep)" class="px-3.5 py-2 text-xs font-medium rounded-lg border transition hover:brightness-105" style="background:#261F18; border-color:#9C7A3B; color:#E8C678;">
+          <div class="flex items-center justify-center gap-2 w-full sm:w-auto">
+            <button onclick="startGuidedTour(tutorialStep)" class="px-3 sm:px-3.5 py-2 text-xs font-medium rounded-lg border transition hover:brightness-105 whitespace-nowrap shrink-0" style="background:#261F18; border-color:#9C7A3B; color:#E8C678;">
               我要怎么做？
             </button>
-            <button id="tutPrevBtn" onclick="stepTutorial(-1)" class="px-3 py-2 text-xs font-medium rounded-lg border transition hover:bg-[#E7D5B3] disabled:opacity-35" style="border-color:#BBA277; color:var(--ink);">上一页</button>
-            <button id="tutNextBtn" onclick="stepTutorial(1)" class="px-4 py-2 text-xs font-medium rounded-lg transition hover:brightness-110" style="background:var(--terracotta); color:#FFFDF9;">下一页</button>
+            <button id="tutPrevBtn" onclick="stepTutorial(-1)" class="px-3 py-2 text-xs font-medium rounded-lg border transition hover:bg-[#E7D5B3] disabled:opacity-35 whitespace-nowrap shrink-0" style="border-color:#BBA277; color:var(--ink);">上一页</button>
+            <button id="tutNextBtn" onclick="stepTutorial(1)" class="px-3.5 sm:px-4 py-2 text-xs font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap shrink-0" style="background:var(--terracotta); color:#FFFDF9;">下一页</button>
           </div>
         </div>
       </div>
@@ -4302,7 +4376,7 @@
         const st = active
           ? "background:#261F18; border-color:#261F18; color:#FAF6ED;"
           : "background:#FFFFFF; border-color:rgba(132,114,90,0.18); color:#5C5042;";
-        return `<button onclick="selectIntentCategory('${escapeHtml(cat)}')" style="${st}" class="px-3.5 py-1.5 text-xs font-medium rounded-full border transition">${escapeHtml(cat)}</button>`;
+        return `<button onclick="selectIntentCategory('${escapeHtml(cat)}')" style="${st}" class="px-3.5 py-1.5 text-xs font-medium rounded-full border transition whitespace-nowrap shrink-0">${escapeHtml(cat)}</button>`;
       }).join("");
 
       const filtered = intentCategory === "全部" ? cfg.items : cfg.items.filter(it => it.cat === intentCategory);
@@ -4622,7 +4696,7 @@
                       ${item.visited_at ? `<span class="shrink-0 ml-2">看过 ${escapeHtml(item.visited_at.slice(5, 16).replace("T", " "))}</span>` : ""}
                     </div>
                   </div>
-                  <div class="pt-2.5 border-t flex items-center justify-between gap-1.5" style="border-color:var(--hairline);">
+                  <div class="pt-2.5 border-t ${item.is_mine && marketTab === "mine" ? "flex flex-col sm:flex-row sm:items-center justify-between gap-2" : "flex items-center justify-between gap-1.5"}" style="border-color:var(--hairline);">
                     <div class="flex items-center gap-0.5 shrink-0">
                       <button onclick="toggleMarketLike('${escapeHtml(item.id)}')" data-tip="点赞" data-tip-pos="top" class="${likeBurst ? "burst-host" : ""} px-1.5 py-1 rounded-lg hover:bg-[#FAF6EE] inline-flex items-center gap-1 text-xs transition whitespace-nowrap" style="color:${likeColor};">
                         <svg class="w-3.5 h-3.5 shrink-0 ${likeBurst ? "anim-heart-pop" : ""}" fill="${item.liked ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-7-4.5-9-9a5.2 5.2 0 019-3.4A5.2 5.2 0 0121 12c-2 4.5-9 9-9 9z"/></svg>
@@ -4637,7 +4711,7 @@
                         <span>${item.comments_count || 0}</span>
                       </button>
                     </div>
-                    <div class="flex items-center gap-1 shrink-0">
+                    <div class="flex items-center justify-end gap-1 shrink-0">
                       ${item.is_mine && marketTab === "mine" ? `<button onclick="editMyMarketItem('${escapeHtml(item.id)}', this)" class="px-2 py-1 text-[11px] font-medium rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:rgba(140,59,43,0.32); color:var(--terracotta);">编辑更新</button><button onclick="regenerateMarketCover('${escapeHtml(item.id)}', this)" class="px-2 py-1 text-[11px] rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">换封面</button><button onclick="unpublishMarketItem('${escapeHtml(item.id)}')" class="px-2 py-1 text-[11px] rounded-lg border hover:bg-[#FAF0EE] transition whitespace-nowrap shrink-0" style="border-color:rgba(158,52,43,0.28); color:var(--cinnabar);">下架</button>` : `<button onclick="remixMarketItem('${escapeHtml(item.id)}')" class="px-2 py-1 text-[11.5px] rounded-lg border hover:bg-[#FAF8F4] transition whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong); color:var(--ink-secondary);">改编</button>`}
                       <button onclick="openMarketPlay('${escapeHtml(item.id)}')" class="px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition hover:brightness-110 whitespace-nowrap shrink-0" style="background:var(--ink); color:#FAF6ED;">试玩</button>
                     </div>
@@ -5805,42 +5879,42 @@
                 </div>
               </div>
 
-              <div class="px-6 py-5 flex items-center justify-between gap-4" style="border-color:var(--hairline);">
+              <div class="px-4 sm:px-6 py-4 sm:py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4" style="border-color:var(--hairline);">
                 <div class="shrink-0">
                   <div class="text-sm font-medium">用户名</div>
                   <div class="text-xs mt-0.5" style="color:var(--ink-muted);">显示在侧栏底部、市场署名与评论区</div>
                 </div>
-                <div class="flex items-center gap-2">
-                  <input id="accNameInput" type="text" maxlength="24" value="${escapeHtml(p.name)}" class="px-3 py-1.5 text-xs rounded-lg border focus:outline-none w-44 text-right" style="background:#FAF8F4; border-color:var(--hairline-strong);" />
-                  <button type="button" onclick="saveServerDisplayName()" class="px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-[#FAF8F4]" style="border-color:var(--hairline-strong);">保存</button>
+                <div class="flex items-center gap-2 w-full sm:w-auto">
+                  <input id="accNameInput" type="text" maxlength="24" value="${escapeHtml(p.name)}" class="px-3 py-1.5 text-xs rounded-lg border focus:outline-none flex-1 sm:flex-none sm:w-44 sm:text-right" style="background:#FAF8F4; border-color:var(--hairline-strong);" />
+                  <button type="button" onclick="saveServerDisplayName()" class="px-3 py-1.5 text-xs font-medium rounded-lg border hover:bg-[#FAF8F4] whitespace-nowrap shrink-0" style="border-color:var(--hairline-strong);">保存</button>
                 </div>
               </div>
 
-              <div class="px-6 py-5 flex items-center justify-between gap-4" style="border-color:var(--hairline);">
-                <div>
+              <div class="px-4 sm:px-6 py-4 sm:py-5 flex items-center justify-between gap-3 sm:gap-4" style="border-color:var(--hairline);">
+                <div class="min-w-0">
                   <div class="text-sm font-medium">创作者主页</div>
                   <div class="text-xs mt-0.5" style="color:var(--ink-muted);">在作品市场中查看你发布与收藏的作品</div>
                 </div>
-                <button type="button" onclick="closeSettingsView(); openMarketView(); switchMarketTab('mine');" class="text-xs underline hover:opacity-75" style="color:var(--terracotta);">查看我的发布 →</button>
+                <button type="button" onclick="closeSettingsView(); openMarketView(); switchMarketTab('mine');" class="text-xs underline hover:opacity-75 whitespace-nowrap shrink-0" style="color:var(--terracotta);">查看我的发布 →</button>
               </div>
 
-              <div class="px-6 py-5 flex items-center justify-between gap-4" style="border-color:var(--hairline);">
-                <div>
+              <div class="px-4 sm:px-6 py-4 sm:py-5 flex items-center justify-between gap-3 sm:gap-4" style="border-color:var(--hairline);">
+                <div class="min-w-0">
                   <div class="text-sm font-medium">语言</div>
                   <div class="text-xs mt-0.5" style="color:var(--ink-muted);">更改用户界面使用的语言</div>
                 </div>
-                <select onchange="saveAccountField('language', this.value)" class="px-3 py-1.5 text-xs rounded-lg border focus:outline-none" style="background:#FAF8F4; border-color:var(--hairline-strong);">
+                <select onchange="saveAccountField('language', this.value)" class="px-3 py-1.5 text-xs rounded-lg border focus:outline-none shrink-0" style="background:#FAF8F4; border-color:var(--hairline-strong);">
                   <option value="中文" ${p.language === "中文" ? "selected" : ""}>中文</option>
                   <option value="English" ${p.language === "English" ? "selected" : ""}>English</option>
                 </select>
               </div>
 
-              <div class="px-6 py-5 flex items-center justify-between gap-4" style="border-color:var(--hairline);">
+              <div class="px-4 sm:px-6 py-4 sm:py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4" style="border-color:var(--hairline);">
                 <div>
                   <div class="text-sm font-medium">发送快捷键</div>
                   <div class="text-xs mt-0.5" style="color:var(--ink-muted);">自定义输入框发送与换行的按键习惯</div>
                 </div>
-                <select onchange="saveAccountField('sendShortcut', this.value)" class="px-3 py-1.5 text-xs rounded-lg border focus:outline-none" style="background:#FAF8F4; border-color:var(--hairline-strong);">
+                <select onchange="saveAccountField('sendShortcut', this.value)" class="px-3 py-1.5 text-xs rounded-lg border focus:outline-none w-full sm:w-auto shrink-0" style="background:#FAF8F4; border-color:var(--hairline-strong);">
                   <option value="enter" ${(p.sendShortcut || "enter") === "enter" ? "selected" : ""}>Enter 发送 · Shift+Enter 换行</option>
                   <option value="ctrl_enter" ${p.sendShortcut === "ctrl_enter" ? "selected" : ""}>Ctrl+Enter 发送 · Enter 换行</option>
                 </select>
