@@ -226,7 +226,15 @@ def run_all_tests() -> None:
         rb = ws.rollback(pid, 1)
         assert rb["meta"]["current_version"] == 3
         assert "Hello Game" in rb["code"]
-        print("[PASS] 3. 版本快照、patch_code 精确替换与无损回滚通过")
+        # 仅保留当前版本 + 最多前 2 个历史版本（共 3 份快照）
+        ws.write_code(pid, SAMPLE_HTML_V1.replace("Hello Game", "V4"), summary="第4版")
+        ws.write_code(pid, SAMPLE_HTML_V1.replace("Hello Game", "V5"), summary="第5版")
+        proj_pruned = ws.get_project(pid)
+        kept_vers = [v["version"] for v in proj_pruned["meta"]["versions"]]
+        assert kept_vers == [3, 4, 5], f"expected [3,4,5], got {kept_vers}"
+        vdir = tmp_dir / pid / "versions"
+        assert sorted(p.name for p in vdir.glob("v*.html")) == ["v3.html", "v4.html", "v5.html"]
+        print("[PASS] 3. 版本快照（仅保留当前+前2版）、patch_code 精确替换与无损回滚通过")
 
         # 4. validate_html 静态校验
         assert ws.validate_html(SAMPLE_HTML_V1)["ok"] is True

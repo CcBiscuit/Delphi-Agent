@@ -229,9 +229,41 @@ class WorkspaceManager:
         pdir = self._ensure_exists(project_id)
         return self._read_json(pdir / "messages.json", [])
 
+    MAX_RETAINED_VERSIONS = 3  # 仅保留当前版本 + 最多前 2 个历史版本（共 3 份快照）
+
+    def _prune_old_versions(self, pdir: Path, meta: dict[str, Any]) -> bool:
+        """裁剪过旧版本记录与磁盘上的 versions/v*.html 文件，仅保留最新 MAX_RETAINED_VERSIONS 个。"""
+        versions = list(meta.get("versions") or [])
+        changed = False
+        if len(versions) > self.MAX_RETAINED_VERSIONS:
+            versions = sorted(versions, key=lambda item: int(item.get("version", 0)))[-self.MAX_RETAINED_VERSIONS :]
+            meta["versions"] = versions
+            changed = True
+        keep_nums = {int(item.get("version", 0)) for item in versions}
+        vdir = pdir / "versions"
+        if vdir.is_dir():
+            files = []
+            for vf in vdir.glob("v*.html"):
+                m = re.fullmatch(r"v(\d+)\.html", vf.name)
+                if m:
+                    files.append((int(m.group(1)), vf))
+            if not keep_nums and len(files) > self.MAX_RETAINED_VERSIONS:
+                files.sort(key=lambda x: x[0])
+                keep_nums = {num for num, _ in files[-self.MAX_RETAINED_VERSIONS :]}
+            for num, vf in files:
+                if keep_nums and num not in keep_nums:
+                    try:
+                        vf.unlink()
+                        changed = True
+                    except OSError:
+                        pass
+        return changed
+
     def get_project(self, project_id: str) -> dict[str, Any]:
         pdir = self._ensure_exists(project_id)
         meta = self._read_json(pdir / "meta.json", {})
+        if self._prune_old_versions(pdir, meta):
+            self._write_json(pdir / "meta.json", meta)
         messages = self._read_json(pdir / "messages.json", [])
         index_file = pdir / "index.html"
         code = index_file.read_text(encoding="utf-8") if index_file.is_file() else ""
@@ -310,6 +342,7 @@ class WorkspaceManager:
         meta["current_version"] = next_version
         meta["versions"] = versions
         meta["updated_at"] = now
+        self._prune_old_versions(pdir, meta)
         # 若项目标题仍是未命名或原始口语 prompt，自动从生成出的 HTML <title>/<h1> 同步正式作品名
         if _looks_like_prompt_title(str(meta.get("title", ""))):
             inferred_title = _extract_html_title(content)
