@@ -910,7 +910,21 @@ def run_all_tests() -> None:
             merged_msgs = app_main.coding_agent._build_history_messages(pid_rec, "继续", "game", False)
             user_msgs = [m for m in merged_msgs if m["role"] == "user"]
             assert len(user_msgs) == 1 and "折纸小鸟对对碰" in user_msgs[0]["content"] and "继续" in user_msgs[0]["content"]
-            print("[PASS] 22. 内置双人联机五子棋、新窗口全服榜浮钮、静态资源强缓存、XFF 防伪造与断网续传恢复通过")
+            # 22c) 封面主题识别（防「折纸小鸟对对碰」误判飞鸟穿柱、防大 <style> 截断 <body> 可见文字）
+            from app.cover import _detect_theme, build_fallback_cover_svg, extract_html_visual_hints
+            big_css = "body { color: #ff6b81; background: #1e2749; }\n" * 600  # ~26KB CSS
+            match3_html = f"<!doctype html><html><head><title>折纸小鸟·对对碰</title><style>{big_css}</style></head><body><h1>三消对决</h1><canvas></canvas></body></html>"
+            hints = extract_html_visual_hints(match3_html)
+            assert "三消对决" in hints["visible_text"] and "background:" not in hints["visible_text"] and hints["has_canvas"] is True
+            assert _detect_theme("mock折纸小鸟对对碰", "", "game", "原创", match3_html) == "match3"
+            assert _detect_theme("mock折纸小鸟对对碰", "", "game", "原创", "") == "match3"
+            assert _detect_theme("三角洲行动·情报撤离", "", "game", "原创", "") == "tactical"
+            assert _detect_theme("奥林匹斯联机五子棋", "", "game", "原创", "") == "board"
+            assert _detect_theme("像素鸟大冒险", "", "game", "原创", "") == "bird"
+            assert sanitize_svg(build_fallback_cover_svg(title="mock折纸小鸟对对碰", html=match3_html)) is not None
+            assert sanitize_svg(build_fallback_cover_svg(title="三角洲行动·情报撤离")) is not None
+            assert sanitize_svg(build_fallback_cover_svg(title="奥林匹斯联机五子棋")) is not None
+            print("[PASS] 22. 内置双人联机五子棋、新窗口全服榜浮钮、静态资源强缓存、XFF 防伪造、断网续传恢复与智能封面主题识别通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room

@@ -1350,6 +1350,23 @@ def serve_market_cover(filename: str) -> FileResponse:
     return FileResponse(path, media_type=media_type, headers=headers)
 
 
+def _project_cover_context_hint(project_id: str | None) -> str:
+    """读取项目首条用户需求作为封面生成/主题识别的补充上下文（缺省安全返回空串）。"""
+    pid = (project_id or "").strip()
+    if not pid:
+        return ""
+    try:
+        msgs = workspace_mgr.get_messages(pid)
+        for m in msgs:
+            if m.get("role") == "user":
+                txt = str(m.get("content") or "").strip()
+                if txt:
+                    return txt[:240]
+    except Exception:
+        pass
+    return ""
+
+
 @app.post("/api/projects/{project_id}/generate-cover")
 async def generate_project_cover(
     project_id: str,
@@ -1365,7 +1382,7 @@ async def generate_project_cover(
     meta = _ensure_project_access(project_id, authorization, x_guest_id)
     code = workspace_mgr.read_code(project_id, with_line_numbers=False)
 
-    llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+    llm_config = resolve_aux_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
     llm_config = _apply_cover_quota_guard(request, authorization, x_llm_api_key, llm_config)
     svg, source = await generate_auto_cover_svg(
         title=(body.title or meta.get("title") or "未命名作品").strip(),
@@ -1373,6 +1390,7 @@ async def generate_project_cover(
         category=body.category or meta.get("mode", "game"),
         tag=body.tag,
         html=code,
+        context_hint=_project_cover_context_hint(project_id),
         llm_config=llm_config,
         client_factory=coding_agent._client_factory,
         usage_tracker=usage_tracker,
@@ -1427,6 +1445,7 @@ async def publish_to_market(
                 category=body.category or meta.get("mode", "game"),
                 tag=body.tag,
                 html=code,
+                context_hint=_project_cover_context_hint(body.project_id),
                 llm_config=llm_config,
                 client_factory=coding_agent._client_factory,
                 usage_tracker=usage_tracker,
@@ -1531,7 +1550,7 @@ async def regenerate_market_cover(
         if not item.get("is_mine"):
             raise HTTPException(status_code=403, detail="仅作品发布者可以更换封面")
         html = market_mgr.get_item_html(item_id)
-        llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+        llm_config = resolve_aux_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
         llm_config = _apply_cover_quota_guard(request, authorization, x_llm_api_key, llm_config)
         svg, source = await generate_auto_cover_svg(
             title=item["title"],
@@ -1539,6 +1558,7 @@ async def regenerate_market_cover(
             category=item["category"],
             tag=item["tag"],
             html=html,
+            context_hint=_project_cover_context_hint(item.get("source_project_id")),
             llm_config=llm_config,
             client_factory=coding_agent._client_factory,
             usage_tracker=usage_tracker,
