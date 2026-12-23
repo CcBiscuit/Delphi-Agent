@@ -14,9 +14,13 @@ __pycache__/
 # 运行时持久化数据与测试临时报告
 workspaces/
 tests/security_report.json
+_benchmark.json
 *.log
+*.tmp
+*.bak
 
-# 本机内部交接与面试复习笔记（仅留本机，不推送到公开仓库）
+# 本机内部交接、AI 协作规范与面试复习笔记（仅留本机，不推送到公开仓库）
+GEMINI.md
 HANDOFF.md
 INTERVIEW_BACKEND_HANDOFF.md
 
