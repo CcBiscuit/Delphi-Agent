@@ -9445,8 +9445,17 @@
 
       if (kind) {
         let fy = gapMid;
-        if (kind === "rainbow" || kind === "gold") {
-          // 彩羽与金羽放在偏高（近烈日）或偏低（贴地面）的刁钻高收益位置，仍严格在可够到的安全范围内
+        let finalFx = fx;
+        if (kind === "rainbow") {
+          // 彩色羽毛位置最刁钻：强制刷在当前柱缝的极端反侧（紧贴烈日高空或贴近迷宫地面），
+          // 且略偏空域中后段，需要玩家刻意极限俯冲/爬升才能险中求胜拿到，但仍保证可安全够到
+          const goExtremeHigh = gapMid >= playable * 0.45;
+          fy = goExtremeHigh
+            ? (22 + Math.random() * 6)
+            : (playable - 21 + Math.random() * 5);
+          finalFx = col.x + col.w + Math.max(48, Math.min(colDist - 46, colDist * (0.52 + Math.random() * 0.14)));
+        } else if (kind === "gold") {
+          // 金羽毛放在偏高（近烈日）或偏低（贴地面）的刁钻高收益位置，仍严格在可够到的安全范围内
           const preferHigh = gapMid > playable * 0.48 ? true : (gapMid < playable * 0.38 ? false : Math.random() < 0.55);
           fy = preferHigh
             ? (26 + Math.random() * 17)
@@ -9459,9 +9468,9 @@
           // 黑羽毛（变大）：在可触及空域的航道附近或微偏处诱惑/阻挡，考验玩家绕行或走位
           fy = gapMid + (Math.random() - 0.5) * 58;
         }
-        fy = Math.max(25, Math.min(playable - 22, fy));
+        fy = Math.max(21, Math.min(playable - 17, fy));
         icarus.feathers.push({
-          x: fx,
+          x: finalFx,
           y: fy,
           kind,
           taken: false,
