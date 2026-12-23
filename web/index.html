@@ -9016,6 +9016,7 @@
       best: Number(localStorage.getItem(ICARUS_LOCAL_BEST_KEY) || 0) || 0,
       hp: 3,
       maxHp: 3,
+      birdX: 64,
       y: 74,
       vy: 0,
       wingAngle: 0,
@@ -9023,12 +9024,18 @@
       gearAngle: 0,
       scarfPhase: 0,
       invuln: 0,
+      dashTimer: 0,
+      dashTotal: 3.4,
+      sizeScale: 1.0,
+      targetScale: 1.0,
+      sizeTimer: 0,
       shake: 0,
       scrollX: 0,
       elapsedMs: 0,
       columns: [],
       feathers: [],
       particles: [],
+      speedLines: [],
       popups: [],
       spawnTimer: 0,
       isNewRecord: false,
@@ -9108,16 +9115,22 @@
       icarus.state = autoStart ? "playing" : "ready";
       icarus.score = 0;
       icarus.hp = icarus.maxHp;
+      icarus.birdX = 64;
       icarus.y = icarus.height * 0.46;
       icarus.vy = 0;
       icarus.wingAngle = 0;
       icarus.wingVel = 0;
       icarus.invuln = 0;
+      icarus.dashTimer = 0;
+      icarus.sizeScale = 1.0;
+      icarus.targetScale = 1.0;
+      icarus.sizeTimer = 0;
       icarus.shake = 0;
       icarus.elapsedMs = 0;
       icarus.columns = [];
       icarus.feathers = [];
       icarus.particles = [];
+      icarus.speedLines = [];
       icarus.popups = [];
       icarus.spawnTimer = 0.7;
       icarus.isNewRecord = false;
@@ -9156,7 +9169,7 @@
       icarus.wingAngle = -0.68;
       icarus.wingVel = 9.8;
       icarus.gearAngle += 0.9;
-      spawnIcarusParticles(56, icarus.y + 3, 4, "#DCE3EE", 24);
+      spawnIcarusParticles(icarus.birdX - 8, icarus.y + 3, 4, icarus.dashTimer > 0 ? "#F4CA64" : "#DCE3EE", 24);
     }
 
     function handleIcarusPointer(ev) {
@@ -9356,7 +9369,37 @@
       }
     }
 
-    function spawnIcarusColumn() {
+    function spawnIcarusShatterDebris(col, floorY, dark) {
+      // 将被金羽冲撞破碎的上下希腊大理石柱爆裂成旋转石块与金尘
+      const stoneColors = dark
+        ? ["#4B4E60", "#686C82", "#3A3C4A", "#D8B266"]
+        : ["#EFE8DA", "#DDD2BE", "#C9B99B", "#D8B266"];
+      const segments = [
+        { y1: 10, y2: Math.max(16, col.topH) },
+        { y1: Math.min(floorY - 8, col.topH + col.gap), y2: floorY - 4 },
+      ];
+      for (const seg of segments) {
+        const span = Math.max(8, seg.y2 - seg.y1);
+        for (let i = 0; i < 9; i++) {
+          const py = seg.y1 + Math.random() * span;
+          icarus.particles.push({
+            x: col.x + Math.random() * col.w,
+            y: py,
+            vx: 45 + Math.random() * 145,
+            vy: (Math.random() - 0.52) * 190,
+            r: 2.2 + Math.random() * 3.1,
+            life: 0.45 + Math.random() * 0.4,
+            maxLife: 0.85,
+            color: stoneColors[i % stoneColors.length],
+            rot: Math.random() * Math.PI,
+            isMarble: true,
+          });
+        }
+      }
+      spawnIcarusParticles(col.x + col.w / 2, icarus.y, 12, "#F6C957", 95);
+    }
+
+    function spawnIcarusColumn(currentSpeed) {
       const h = icarus.height;
       const floorH = 8;
       const playable = h - floorH;
@@ -9370,13 +9413,42 @@
         topH,
         gap,
         passed: false,
+        shattered: false,
       };
       icarus.columns.push(col);
-      // 通道中随机飘浮一根银金神羽（满羽 +3，缺羽恢复 1 根）
-      if (Math.random() < 0.34) {
+
+      // 所有羽毛均在两根柱子之间的开放空域生成（绝不落在柱缝内），位置刁钻但保证玩家可够到；取消回血羽毛
+      const colDist = Math.max(134, 178 - Math.min(40, icarus.score * 0.85));
+      const openMidOffset = col.w + Math.max(46, Math.min(colDist - 54, colDist * (0.44 + Math.random() * 0.14)));
+      const fx = col.x + openMidOffset;
+      const gapMid = topH + gap / 2;
+      const roll = Math.random();
+      let kind = "";
+      if (icarus.dashTimer <= 0 && roll < 0.21) kind = "gold";
+      else if (roll < 0.44) kind = "white";
+      else if (roll < 0.66) kind = "black";
+
+      if (kind) {
+        let fy = gapMid;
+        if (kind === "gold") {
+          // 金羽毛故意放在偏高（靠近烈日）或偏低（贴近迷宫地面）的刁钻高收益位置，仍严格留在安全可触及范围内
+          const preferHigh = gapMid > playable * 0.48 ? true : (gapMid < playable * 0.38 ? false : Math.random() < 0.55);
+          fy = preferHigh
+            ? (26 + Math.random() * 17)
+            : (playable - 24 - Math.random() * 17);
+        } else if (kind === "white") {
+          // 白羽毛（缩小）：偏向主航道上下 26~44px，需要玩家主动抬升或俯冲拾取
+          const dir = gapMid > playable * 0.5 ? -1 : 1;
+          fy = gapMid + dir * (26 + Math.random() * 18);
+        } else {
+          // 黑羽毛（变大）：在可触及空域的航道附近或微偏处诱惑/阻挡，考验玩家绕行或走位
+          fy = gapMid + (Math.random() - 0.5) * 58;
+        }
+        fy = Math.max(25, Math.min(playable - 22, fy));
         icarus.feathers.push({
-          x: col.x + col.w / 2,
-          y: topH + gap * (0.35 + Math.random() * 0.3),
+          x: fx,
+          y: fy,
+          kind,
           taken: false,
           phase: Math.random() * Math.PI * 2,
         });
@@ -9386,9 +9458,32 @@
     function updateIcarus(dt) {
       const h = icarus.height;
       const floorY = h - 8;
-      const speed = 96 + Math.min(54, icarus.score * 2.1);
-      icarus.scarfPhase += dt * 9.5;
-      icarus.gearAngle += dt * (icarus.state === "playing" ? 4.4 : 1.6);
+      const dark = document.body.classList.contains("theme-dark");
+
+      // 随游戏进行（时间 + 得分）缓慢持续加速，逐步抬升难度
+      const baseSpeed = 94 + Math.min(88, (icarus.elapsedMs / 1000) * 1.45 + icarus.score * 1.35);
+      let dashMult = 1.0;
+      if (icarus.dashTimer > 0) {
+        icarus.dashTimer = Math.max(0, icarus.dashTimer - dt);
+        // 金羽冲刺期间柱子来袭速度大幅提升（2.35×），最后 0.45 秒平滑回落便于衔接操控
+        const ease = icarus.dashTimer < 0.45 ? (icarus.dashTimer / 0.45) : 1.0;
+        dashMult = 1.0 + 1.35 * ease;
+      }
+      const speed = baseSpeed * dashMult;
+
+      // 体型缩放平滑过渡（白羽毛缩小 / 黑羽毛变大，到期后自然恢复 1.0）
+      if (icarus.sizeTimer > 0) {
+        icarus.sizeTimer = Math.max(0, icarus.sizeTimer - dt);
+        if (icarus.sizeTimer <= 0) icarus.targetScale = 1.0;
+      }
+      icarus.sizeScale += (icarus.targetScale - icarus.sizeScale) * Math.min(1, dt * 8.5);
+
+      // 冲刺时主角向前微探身位，增强向前突进的动感
+      const targetBirdX = icarus.dashTimer > 0 ? 86 : 64;
+      icarus.birdX += (targetBirdX - icarus.birdX) * Math.min(1, dt * 7.5);
+
+      icarus.scarfPhase += dt * (icarus.dashTimer > 0 ? 18 : 9.5);
+      icarus.gearAngle += dt * (icarus.dashTimer > 0 ? 11.5 : (icarus.state === "playing" ? 4.4 : 1.6));
 
       if (icarus.shake > 0) icarus.shake = Math.max(0, icarus.shake - dt);
       if (icarus.invuln > 0) icarus.invuln = Math.max(0, icarus.invuln - dt);
@@ -9400,7 +9495,8 @@
       } else if (icarus.state === "playing") {
         icarus.elapsedMs += dt * 1000;
         icarus.scrollX = (icarus.scrollX + speed * dt) % 10000;
-        icarus.vy += 495 * dt;
+        // 冲刺时略微降低重力，让高速穿行手感更稳更爽快
+        icarus.vy += (icarus.dashTimer > 0 ? 390 : 495) * dt;
         icarus.vy = Math.min(255, icarus.vy);
         icarus.y += icarus.vy * dt;
 
@@ -9408,10 +9504,48 @@
         icarus.wingAngle += icarus.wingVel * dt;
         icarus.wingVel += (-icarus.wingAngle * 34 - icarus.wingVel * 7) * dt;
 
+        // 冲刺期金光尾焰与高速风速线
+        if (icarus.dashTimer > 0) {
+          if (Math.random() < 0.72) {
+            icarus.particles.push({
+              x: icarus.birdX - 8,
+              y: icarus.y + (Math.random() - 0.5) * 10 * icarus.sizeScale,
+              vx: -speed * 0.75 - Math.random() * 60,
+              vy: (Math.random() - 0.5) * 24,
+              r: 1.4 + Math.random() * 2.0,
+              life: 0.28 + Math.random() * 0.2,
+              maxLife: 0.48,
+              color: Math.random() > 0.35 ? "#F6C957" : "#FFF3C4",
+              rot: Math.random() * Math.PI,
+              isFeather: true,
+            });
+          }
+          if (Math.random() < 0.55) {
+            icarus.speedLines.push({
+              x: icarus.width + 10,
+              y: 16 + Math.random() * (floorY - 26),
+              len: 28 + Math.random() * 48,
+              vx: speed * (1.35 + Math.random() * 0.4),
+              alpha: 0.24 + Math.random() * 0.28,
+              gold: true,
+            });
+          }
+        } else if (baseSpeed > 128 && Math.random() < Math.min(0.24, (baseSpeed - 120) / 360)) {
+          // 后期随速度提升，浮现淡雅疾风线增强速度观感
+          icarus.speedLines.push({
+            x: icarus.width + 10,
+            y: 18 + Math.random() * (floorY - 28),
+            len: 16 + Math.random() * 26,
+            vx: speed * 1.15,
+            alpha: 0.14 + Math.random() * 0.12,
+            gold: false,
+          });
+        }
+
         // 飞得太接近顶部烈日时：蜂蜡融化滴落（以视觉细节暗喻伊卡洛斯神话）
         if (icarus.y < 32 && Math.random() < 0.45) {
           icarus.particles.push({
-            x: 62 + (Math.random() - 0.5) * 10,
+            x: icarus.birdX - 2 + (Math.random() - 0.5) * 10,
             y: icarus.y + 3,
             vx: -16 - Math.random() * 16,
             vy: 36 + Math.random() * 38,
@@ -9425,65 +9559,98 @@
           });
         }
 
-        // 烈日天顶与迷宫地平线边界
-        if (icarus.y < 14) {
-          icarus.y = 14;
-          damageIcarus(98);
-        } else if (icarus.y > floorY - 10) {
-          icarus.y = floorY - 10;
-          damageIcarus(-138);
+        // 烈日天顶与迷宫地平线边界（金羽无敌冲刺期触边仅轻弹不扣血）
+        const topBound = 12 + 3 * icarus.sizeScale;
+        const botBound = floorY - (8 + 3 * icarus.sizeScale);
+        if (icarus.y < topBound) {
+          icarus.y = topBound;
+          if (icarus.dashTimer > 0) icarus.vy = Math.max(60, icarus.vy);
+          else damageIcarus(98);
+        } else if (icarus.y > botBound) {
+          icarus.y = botBound;
+          if (icarus.dashTimer > 0) icarus.vy = Math.min(-115, icarus.vy);
+          else damageIcarus(-138);
         }
 
         icarus.spawnTimer -= dt;
         if (icarus.spawnTimer <= 0) {
-          spawnIcarusColumn();
-          icarus.spawnTimer = Math.max(1.42, 1.92 - Math.min(0.42, icarus.score * 0.014));
+          spawnIcarusColumn(speed);
+          const colDist = Math.max(134, 178 - Math.min(40, icarus.score * 0.85));
+          icarus.spawnTimer = Math.max(0.46, colDist / Math.max(85, speed));
         }
 
-        const birdX = 64;
-        const birdR = 6.8;
+        const birdX = icarus.birdX;
+        const birdR = 6.8 * icarus.sizeScale;
         for (const col of icarus.columns) {
           col.x -= speed * dt;
+          if (col.shattered) continue;
           if (!col.passed && col.x + col.w < birdX - 5) {
             col.passed = true;
             icarus.score += 1;
             renderIcarusHud();
             icarus.popups.push({ x: birdX + 10, y: icarus.y - 10, text: "+1", color: "#C9962B", life: 0.65 });
           }
-          const hitX = birdX + birdR - 1.5 > col.x && birdX - birdR + 1.5 < col.x + col.w;
+          const hitX = birdX + birdR - 1.2 > col.x && birdX - birdR + 1.2 < col.x + col.w;
           if (hitX) {
-            if (icarus.y - birdR + 1.5 < col.topH || icarus.y + birdR - 1.5 > col.topH + col.gap) {
+            const hitWall = (icarus.y - birdR + 1.2 < col.topH || icarus.y + birdR - 1.2 > col.topH + col.gap);
+            if (icarus.dashTimer > 0 && hitWall) {
+              // 金羽无敌冲刺：直接撞碎希腊石柱并额外加分！
+              col.shattered = true;
+              if (!col.passed) {
+                col.passed = true;
+                icarus.score += 2;
+                renderIcarusHud();
+              }
+              icarus.shake = 0.16;
+              spawnIcarusShatterDebris(col, floorY, dark);
+              icarus.popups.push({ x: col.x + col.w / 2, y: Math.max(24, icarus.y - 12), text: "碎柱 +2", color: "#E6A92E", life: 0.85 });
+            } else if (hitWall) {
               const mid = col.topH + col.gap / 2;
               damageIcarus(icarus.y < mid ? 88 : -128);
             }
           }
         }
-        icarus.columns = icarus.columns.filter(c => c.x + c.w > -24);
+        icarus.columns = icarus.columns.filter(c => !c.shattered && c.x + c.w > -24);
 
+        const pickupDist = 11.5 + birdR;
         for (const f of icarus.feathers) {
           f.x -= speed * dt;
           f.phase += dt * 5;
-          if (!f.taken && Math.hypot(f.x - birdX, f.y - icarus.y) < 15) {
+          if (!f.taken && Math.hypot(f.x - birdX, f.y - icarus.y) < pickupDist) {
             f.taken = true;
-            if (icarus.hp < icarus.maxHp) {
-              icarus.hp += 1;
-              icarus.popups.push({ x: f.x, y: f.y - 8, text: "+1", color: "#9AA3B0", life: 0.8 });
-            } else {
-              icarus.score += 3;
-              icarus.popups.push({ x: f.x, y: f.y - 8, text: "+3", color: "#D4A036", life: 0.8 });
+            if (f.kind === "gold") {
+              icarus.dashTimer = icarus.dashTotal;
+              icarus.invuln = Math.max(icarus.invuln, icarus.dashTotal + 0.55);
+              icarus.vy = Math.max(-65, Math.min(65, icarus.vy * 0.35));
+              icarus.shake = 0.12;
+              icarus.popups.push({ x: f.x, y: Math.max(24, f.y - 10), text: "金羽无敌冲刺!", color: "#D89B22", life: 1.0 });
+              spawnIcarusParticles(f.x, f.y, 16, "#F6C957", 75);
+            } else if (f.kind === "white") {
+              icarus.targetScale = 0.70;
+              icarus.sizeTimer = 7.5;
+              icarus.popups.push({ x: f.x, y: Math.max(24, f.y - 10), text: "白羽 · 缩小", color: dark ? "#EEF4FF" : "#5B6B82", life: 0.9 });
+              spawnIcarusParticles(f.x, f.y, 11, "#FFFFFF", 56);
+            } else if (f.kind === "black") {
+              icarus.targetScale = 1.36;
+              icarus.sizeTimer = 7.0;
+              icarus.popups.push({ x: f.x, y: Math.max(24, f.y - 10), text: "黑羽 · 变大", color: dark ? "#D97B8A" : "#3A2838", life: 0.9 });
+              spawnIcarusParticles(f.x, f.y, 11, "#2A222B", 56);
             }
-            renderIcarusHud();
-            spawnIcarusParticles(f.x, f.y, 9, "#DCE3EE", 48);
           }
         }
-        icarus.feathers = icarus.feathers.filter(f => !f.taken && f.x > -20);
+        icarus.feathers = icarus.feathers.filter(f => !f.taken && f.x > -24);
       }
+
+      for (const sl of icarus.speedLines) {
+        sl.x -= sl.vx * dt;
+      }
+      icarus.speedLines = icarus.speedLines.filter(sl => sl.x + sl.len > -10);
 
       for (const p of icarus.particles) {
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        p.vy += (p.isWax ? 170 : 80) * dt;
-        p.rot += dt * 4;
+        p.vy += (p.isMarble ? 360 : (p.isWax ? 170 : 80)) * dt;
+        p.rot += dt * (p.isMarble ? 8.5 : 4);
         p.life -= dt;
       }
       icarus.particles = icarus.particles.filter(p => p.life > 0);
@@ -9552,26 +9719,57 @@
     }
 
     function drawIcarusSprite(ctx, x, y, dark) {
-      if (icarus.invuln > 0 && Math.floor(icarus.invuln * 14) % 2 === 0) return;
+      // 金羽无敌冲刺期保持常亮耀眼，仅普通受击无敌帧闪烁
+      if (icarus.dashTimer <= 0 && icarus.invuln > 0 && Math.floor(icarus.invuln * 14) % 2 === 0) return;
 
       const pitch = icarus.state === "playing"
         ? Math.max(-0.38, Math.min(0.46, icarus.vy / 360))
         : 0;
+      const sc = 0.78 * icarus.sizeScale;
 
       ctx.save();
       ctx.translate(x, y);
 
-      if (icarus.invuln > 0) {
+      if (icarus.dashTimer > 0) {
+        // 金羽无敌冲刺璀璨光环与剩余时间进度弧
+        const glowR = 17 * icarus.sizeScale;
+        const gAura = ctx.createRadialGradient(0, 0, 2, 0, 0, glowR);
+        gAura.addColorStop(0, "rgba(252,216,112,0.52)");
+        gAura.addColorStop(0.6, "rgba(232,174,56,0.24)");
+        gAura.addColorStop(1, "rgba(232,174,56,0)");
+        ctx.fillStyle = gAura;
+        ctx.beginPath();
+        ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+        ctx.fill();
+
+        const ratio = Math.max(0, Math.min(1, icarus.dashTimer / Math.max(0.1, icarus.dashTotal)));
+        ctx.strokeStyle = "#F5C44F";
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.arc(0, 0, 13.5 * icarus.sizeScale, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+        ctx.stroke();
+      } else if (icarus.invuln > 0) {
         ctx.strokeStyle = "rgba(210,218,230,0.82)";
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(0, 0, 12.5, 0, Math.PI * 2);
+        ctx.arc(0, 0, 12.5 * icarus.sizeScale, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (icarus.sizeTimer > 0) {
+        // 白羽缩小 / 黑羽变大期间的柔和外圈提示
+        ctx.strokeStyle = icarus.targetScale < 1
+          ? (dark ? "rgba(226,238,255,0.48)" : "rgba(130,152,184,0.45)")
+          : (dark ? "rgba(204,104,124,0.5)" : "rgba(62,42,58,0.42)");
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 12 * icarus.sizeScale, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
       }
 
-      // 精巧灵动的小天使 / 丘比特比例（缩小 0.78×，实心雕塑感，去掉细长尾巴与模糊椭圆）
+      // 精巧灵动的小天使 / 丘比特比例（叠加白羽缩小 / 黑羽变大动态缩放）
       ctx.rotate(pitch);
-      ctx.scale(0.78, 0.78);
+      ctx.scale(sc, sc);
 
       // 1) 后层天使机械羽翼（略后缩）
       ctx.save();
@@ -9802,43 +10000,104 @@
         }
       }
 
+      // 2.5) 疾风速度线（金羽冲刺与后期提速的观感强化）
+      for (const sl of icarus.speedLines) {
+        ctx.strokeStyle = sl.gold
+          ? `rgba(242, 194, 78, ${sl.alpha})`
+          : (dark ? `rgba(220, 228, 240, ${sl.alpha})` : `rgba(128, 112, 88, ${sl.alpha})`);
+        ctx.lineWidth = sl.gold ? 1.5 : 1.0;
+        ctx.beginPath();
+        ctx.moveTo(sl.x, sl.y);
+        ctx.lineTo(sl.x + sl.len, sl.y);
+        ctx.stroke();
+      }
+
       // 3) 古希腊立柱障碍物
       for (const col of icarus.columns) {
+        if (col.shattered) continue;
         drawGreekColumn(ctx, col.x, 0, col.w, col.topH, true, dark);
         const botY = col.topH + col.gap;
         drawGreekColumn(ctx, col.x, botY, col.w, floorY - botY, false, dark);
       }
 
-      // 4) 飘浮的银金神羽
+      // 4) 空域中飘浮的三色羽毛（金羽=无敌冲刺碎柱 / 白羽=缩小 / 黑羽=变大）
       for (const f of icarus.feathers) {
-        const fy = f.y + Math.sin(f.phase) * 3;
+        const fy = f.y + Math.sin(f.phase) * 3.2;
         ctx.save();
         ctx.translate(f.x, fy);
-        ctx.rotate(-0.4 + Math.sin(f.phase * 0.7) * 0.22);
-        ctx.fillStyle = "rgba(218,226,238,0.3)";
+        ctx.rotate(-0.42 + Math.sin(f.phase * 0.75) * 0.22);
+        const pulse = 1 + Math.sin(f.phase * 1.4) * 0.08;
+        ctx.scale(pulse, pulse);
+
+        if (f.kind === "gold") {
+          const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 12.5);
+          halo.addColorStop(0, "rgba(250,210,92,0.58)");
+          halo.addColorStop(1, "rgba(250,210,92,0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(0, 0, 12.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          const gGrad = ctx.createLinearGradient(-7, 5, 8, -6);
+          gGrad.addColorStop(0, "#C9891B");
+          gGrad.addColorStop(0.5, "#FBE082");
+          gGrad.addColorStop(1, "#E3A72F");
+          ctx.fillStyle = gGrad;
+          ctx.strokeStyle = "#8E5A0B";
+        } else if (f.kind === "white") {
+          const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 10.5);
+          halo.addColorStop(0, dark ? "rgba(235,244,255,0.42)" : "rgba(182,202,228,0.42)");
+          halo.addColorStop(1, "rgba(235,244,255,0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(0, 0, 10.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = "#FFFFFF";
+          ctx.strokeStyle = dark ? "#B8CBE4" : "#7B8DA6";
+        } else {
+          // 黑羽毛：墨曜石黑羽瓣 + 暗红微光，醒目警示
+          const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 10.5);
+          halo.addColorStop(0, dark ? "rgba(176,72,92,0.34)" : "rgba(58,40,56,0.22)");
+          halo.addColorStop(1, "rgba(58,40,56,0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(0, 0, 10.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = dark ? "#1C1820" : "#251E28";
+          ctx.strokeStyle = dark ? "#C86B7D" : "#73424E";
+        }
+
+        ctx.lineWidth = 1.0;
         ctx.beginPath();
-        ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+        ctx.moveTo(-6.5, 4.2);
+        ctx.bezierCurveTo(-4, -3.5, 2.5, -6.5, 8.2, -5.4);
+        ctx.bezierCurveTo(6.2, -0.4, 1.5, 3.8, -6.5, 4.2);
+        ctx.closePath();
         ctx.fill();
-        ctx.fillStyle = dark ? "#E8EEF7" : "#D4DCE8";
-        ctx.strokeStyle = "#C9962B";
-        ctx.lineWidth = 0.9;
+        ctx.stroke();
+
+        // 修长羽轴与羽柄
+        ctx.strokeStyle = f.kind === "gold" ? "#FFF6CF" : (f.kind === "white" ? "#9BAEC6" : "#A96370");
+        ctx.lineWidth = 1.05;
         ctx.beginPath();
-        ctx.moveTo(-6, 4);
-        ctx.quadraticCurveTo(-1, -6, 7, -5);
-        ctx.quadraticCurveTo(3, 3, -6, 4);
-        ctx.fill();
+        ctx.moveTo(-9.5, 6.2);
+        ctx.lineTo(6.8, -4.4);
         ctx.stroke();
         ctx.restore();
       }
 
-      // 5) 粒子（银羽屑、星光点、近太阳融化的金蜡滴）
+      // 5) 粒子（破碎大理石块、银羽屑、星光点、近太阳融化的金蜡滴）
       for (const p of icarus.particles) {
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
         ctx.translate(p.x, p.y);
         ctx.rotate(p.rot);
         ctx.fillStyle = p.color;
-        if (p.isWax) {
+        if (p.isMarble) {
+          ctx.fillRect(-p.r, -p.r * 0.72, p.r * 2, p.r * 1.44);
+        } else if (p.isWax) {
           ctx.beginPath();
           ctx.moveTo(0, -p.r * 1.4);
           ctx.quadraticCurveTo(p.r, 0, 0, p.r * 1.2);
@@ -9857,7 +10116,7 @@
       }
 
       // 6) 主角：小巧精雕的机械双翼小天使
-      drawIcarusSprite(ctx, 64, icarus.y, dark);
+      drawIcarusSprite(ctx, icarus.birdX, icarus.y, dark);
 
       // 7) 极简地平线（参考图同款纤细直线 + 细碎石点 + 阿丽阿德涅微红金线）
       ctx.strokeStyle = dark ? "rgba(255,255,255,0.16)" : "rgba(118,100,76,0.28)";
