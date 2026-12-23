@@ -9024,11 +9024,16 @@
       gearAngle: 0,
       scarfPhase: 0,
       invuln: 0,
+      spawnGrace: 0,
+      gameoverLock: 0,
+      lastFlapTs: 0,
       dashTimer: 0,
       dashTotal: 3.4,
+      sizeStack: 0,
       sizeScale: 1.0,
       targetScale: 1.0,
       sizeTimer: 0,
+      sizeDuration: 8.0,
       shake: 0,
       scrollX: 0,
       elapsedMs: 0,
@@ -9040,6 +9045,7 @@
       spawnTimer: 0,
       goldCooldownCols: 0,
       rainbowCooldownCols: 0,
+      colsSinceRainbow: 0,
       isNewRecord: false,
       myRank: null,
       submitting: false,
@@ -9113,17 +9119,28 @@
       }
     }
 
+    function icarusScaleForStack(stack) {
+      // 缩小最多 2 层（温和缩小：-1 -> 0.86, -2 -> 0.74）；变大最多 5 层（+1..+5 -> 1.16..1.80）
+      const s = Math.max(-2, Math.min(5, Number(stack) || 0));
+      if (s === -2) return 0.74;
+      if (s === -1) return 0.86;
+      return 1.0 + s * 0.16;
+    }
+
     function resetIcarusRun(autoStart = false) {
       icarus.state = autoStart ? "playing" : "ready";
       icarus.score = 0;
       icarus.hp = icarus.maxHp;
       icarus.birdX = 64;
-      icarus.y = icarus.height * 0.46;
+      icarus.y = icarus.height * 0.50;
       icarus.vy = 0;
       icarus.wingAngle = 0;
       icarus.wingVel = 0;
       icarus.invuln = 0;
+      icarus.spawnGrace = autoStart ? 0.65 : 0;
+      icarus.gameoverLock = 0;
       icarus.dashTimer = 0;
+      icarus.sizeStack = 0;
       icarus.sizeScale = 1.0;
       icarus.targetScale = 1.0;
       icarus.sizeTimer = 0;
@@ -9134,12 +9151,13 @@
       icarus.particles = [];
       icarus.speedLines = [];
       icarus.popups = [];
-      icarus.spawnTimer = 0.7;
-      icarus.goldCooldownCols = 2;
-      icarus.rainbowCooldownCols = 3;
+      icarus.spawnTimer = 0.75;
+      icarus.goldCooldownCols = 1;
+      icarus.rainbowCooldownCols = 0;
+      icarus.colsSinceRainbow = 0;
       icarus.isNewRecord = false;
       renderIcarusHud();
-      if (autoStart) icarusFlap();
+      if (autoStart) icarusFlap(true);
     }
 
     function spawnIcarusParticles(x, y, count, color, spreadY = 35) {
@@ -9159,17 +9177,25 @@
       }
     }
 
-    function icarusFlap() {
+    function icarusFlap(fromReset = false) {
       if (icarus.showingBoard) return;
+      const nowTs = performance.now();
+      // 防止连点/双事件（pointerdown + click）在 85ms 内连触发导致开局一帧冲顶掉血
+      if (!fromReset && nowTs - icarus.lastFlapTs < 85) return;
       if (icarus.state === "ready") {
         icarus.state = "playing";
         icarus.elapsedMs = 0;
+        icarus.spawnGrace = 0.65;
       } else if (icarus.state === "gameover") {
+        // 结算后锁定 0.85 秒，避免死亡瞬间误按空格/鼠标直接自动重开
+        if (icarus.gameoverLock > 0) return;
+        icarus.lastFlapTs = nowTs;
         resetIcarusRun(true);
         return;
       }
+      icarus.lastFlapTs = nowTs;
       // 清脆舒展的一格跃升手感（适配 182px 舒展天穹高度）
-      icarus.vy = -194;
+      icarus.vy = fromReset ? -155 : -194;
       icarus.wingAngle = -0.68;
       icarus.wingVel = 9.8;
       icarus.gearAngle += 0.9;
@@ -9354,16 +9380,18 @@
     }
 
     function damageIcarus(bounceVy) {
-      if (icarus.invuln > 0 || icarus.state !== "playing") return;
+      if (icarus.invuln > 0 || icarus.spawnGrace > 0 || icarus.state !== "playing") return;
       icarus.hp = Math.max(0, icarus.hp - 1);
       icarus.invuln = 1.45;
       icarus.shake = 0.24;
       icarus.vy = bounceVy;
-      spawnIcarusParticles(76, icarus.y, 12, "#B54534", 75);
-      spawnIcarusParticles(76, icarus.y, 8, "#E4BD6A", 65);
+      spawnIcarusParticles(icarus.birdX + 4, icarus.y, 12, "#B54534", 75);
+      spawnIcarusParticles(icarus.birdX + 4, icarus.y, 8, "#E4BD6A", 65);
       renderIcarusHud();
       if (icarus.hp <= 0) {
         icarus.state = "gameover";
+        icarus.gameoverLock = 0.85;
+        icarus.dashTimer = 0;
         if (icarus.score > icarus.best) {
           icarus.best = icarus.score;
           icarus.isNewRecord = true;
@@ -9422,24 +9450,27 @@
       icarus.columns.push(col);
 
       // 所有羽毛均在两根柱子之间的开放空域生成（绝不落在柱缝内）：
-      // 彩色羽毛 5%（最稀有，回满血）、金色羽毛 12%（无敌冲刺碎柱）、白羽 20%（缩小）+ 黑羽 20%（变大）= 40%
+      // 彩色羽毛 5%（最稀有，回满血；带温和保底防长久不刷）、金色羽毛 12%（无敌冲刺碎柱）、白羽 20%（缩小）+ 黑羽 20%（变大）= 40%
       if (icarus.goldCooldownCols > 0) icarus.goldCooldownCols -= 1;
       if (icarus.rainbowCooldownCols > 0) icarus.rainbowCooldownCols -= 1;
+      icarus.colsSinceRainbow += 1;
       const colDist = Math.max(134, 178 - Math.min(40, icarus.score * 0.85));
       const openMidOffset = col.w + Math.max(46, Math.min(colDist - 54, colDist * (0.44 + Math.random() * 0.14)));
       const fx = col.x + openMidOffset;
       const gapMid = topH + gap / 2;
       const roll = Math.random();
+      const rainbowChance = icarus.colsSinceRainbow >= 16 ? 0.22 : 0.05;
       let kind = "";
-      if (icarus.rainbowCooldownCols <= 0 && roll < 0.05) {
+      if (icarus.rainbowCooldownCols <= 0 && roll < rainbowChance) {
         kind = "rainbow";
         icarus.rainbowCooldownCols = 6;
-      } else if (icarus.dashTimer <= 0 && icarus.goldCooldownCols <= 0 && roll >= 0.05 && roll < 0.17) {
+        icarus.colsSinceRainbow = 0;
+      } else if (icarus.dashTimer <= 0 && icarus.goldCooldownCols <= 0 && roll >= rainbowChance && roll < rainbowChance + 0.12) {
         kind = "gold";
         icarus.goldCooldownCols = 3;
-      } else if (roll >= 0.17 && roll < 0.37) {
+      } else if (roll >= rainbowChance + 0.12 && roll < rainbowChance + 0.32) {
         kind = "white";
-      } else if (roll >= 0.37 && roll < 0.57) {
+      } else if (roll >= rainbowChance + 0.32 && roll < rainbowChance + 0.52) {
         kind = "black";
       }
 
@@ -9495,10 +9526,13 @@
       }
       const speed = baseSpeed * dashMult;
 
-      // 体型缩放平滑过渡（白羽毛缩小 / 黑羽毛变大，到期后自然恢复 1.0）
+      // 体型缩放平滑过渡（白羽缩小最多 2 层 / 黑羽变大最多 5 层，吃到任一即重置 8s 倒计时，到期归零恢复 1.0）
       if (icarus.sizeTimer > 0) {
         icarus.sizeTimer = Math.max(0, icarus.sizeTimer - dt);
-        if (icarus.sizeTimer <= 0) icarus.targetScale = 1.0;
+        if (icarus.sizeTimer <= 0) {
+          icarus.sizeStack = 0;
+          icarus.targetScale = 1.0;
+        }
       }
       icarus.sizeScale += (icarus.targetScale - icarus.sizeScale) * Math.min(1, dt * 8.5);
 
@@ -9511,6 +9545,8 @@
 
       if (icarus.shake > 0) icarus.shake = Math.max(0, icarus.shake - dt);
       if (icarus.invuln > 0) icarus.invuln = Math.max(0, icarus.invuln - dt);
+      if (icarus.spawnGrace > 0) icarus.spawnGrace = Math.max(0, icarus.spawnGrace - dt);
+      if (icarus.gameoverLock > 0) icarus.gameoverLock = Math.max(0, icarus.gameoverLock - dt);
 
       if (icarus.state === "ready") {
         icarus.scrollX = (icarus.scrollX + 34 * dt) % 10000;
@@ -9664,14 +9700,22 @@
               icarus.popups.push({ x: f.x, y: Math.max(24, f.y - 10), text: "金羽无敌冲刺!", color: "#D89B22", life: 1.0 });
               spawnIcarusParticles(f.x, f.y, 16, "#F6C957", 75);
             } else if (f.kind === "white") {
-              icarus.targetScale = 0.70;
-              icarus.sizeTimer = 7.5;
-              icarus.popups.push({ x: f.x, y: Math.max(24, f.y - 10), text: "白羽 · 缩小", color: dark ? "#EEF4FF" : "#5B6B82", life: 0.9 });
+              icarus.sizeStack = Math.max(-2, icarus.sizeStack - 1);
+              icarus.targetScale = icarusScaleForStack(icarus.sizeStack);
+              icarus.sizeTimer = icarus.sizeStack === 0 ? 0 : icarus.sizeDuration;
+              const lbl = icarus.sizeStack < 0
+                ? `白羽 · 缩小 ${Math.abs(icarus.sizeStack)}/2`
+                : (icarus.sizeStack === 0 ? "白羽 · 恢复正常" : `白羽 · 变大 ${icarus.sizeStack}/5`);
+              icarus.popups.push({ x: f.x, y: Math.max(24, f.y - 10), text: lbl, color: dark ? "#EEF4FF" : "#5B6B82", life: 0.9 });
               spawnIcarusParticles(f.x, f.y, 11, "#FFFFFF", 56);
             } else if (f.kind === "black") {
-              icarus.targetScale = 1.36;
-              icarus.sizeTimer = 7.0;
-              icarus.popups.push({ x: f.x, y: Math.max(24, f.y - 10), text: "黑羽 · 变大", color: dark ? "#D97B8A" : "#3A2838", life: 0.9 });
+              icarus.sizeStack = Math.min(5, icarus.sizeStack + 1);
+              icarus.targetScale = icarusScaleForStack(icarus.sizeStack);
+              icarus.sizeTimer = icarus.sizeStack === 0 ? 0 : icarus.sizeDuration;
+              const lbl = icarus.sizeStack > 0
+                ? `黑羽 · 变大 ${icarus.sizeStack}/5`
+                : (icarus.sizeStack === 0 ? "黑羽 · 恢复正常" : `黑羽 · 缩小 ${Math.abs(icarus.sizeStack)}/2`);
+              icarus.popups.push({ x: f.x, y: Math.max(24, f.y - 10), text: lbl, color: dark ? "#D97B8A" : "#3A2838", life: 0.9 });
               spawnIcarusParticles(f.x, f.y, 11, "#2A222B", 56);
             }
           }
@@ -9792,17 +9836,16 @@
         ctx.beginPath();
         ctx.arc(0, 0, 12.5 * icarus.sizeScale, 0, Math.PI * 2);
         ctx.stroke();
-      } else if (icarus.sizeTimer > 0) {
-        // 白羽缩小 / 黑羽变大期间的柔和外圈提示
-        ctx.strokeStyle = icarus.targetScale < 1
-          ? (dark ? "rgba(226,238,255,0.48)" : "rgba(130,152,184,0.45)")
-          : (dark ? "rgba(204,104,124,0.5)" : "rgba(62,42,58,0.42)");
-        ctx.lineWidth = 1.1;
-        ctx.setLineDash([3, 3]);
+      } else if (icarus.sizeStack !== 0 && icarus.sizeTimer > 0) {
+        // 白羽缩小 / 黑羽变大期间的倒计时进度弧（直观提示剩余持续时间）
+        const sRatio = Math.max(0, Math.min(1, icarus.sizeTimer / Math.max(0.1, icarus.sizeDuration)));
+        ctx.strokeStyle = icarus.sizeStack < 0
+          ? (dark ? "rgba(226,238,255,0.68)" : "rgba(110,136,172,0.62)")
+          : (dark ? "rgba(216,104,126,0.72)" : "rgba(72,42,64,0.62)");
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(0, 0, 12 * icarus.sizeScale, 0, Math.PI * 2);
+        ctx.arc(0, 0, 12.2 * icarus.sizeScale, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * sRatio);
         ctx.stroke();
-        ctx.setLineDash([]);
       }
 
       // 精巧灵动的小天使 / 丘比特比例（叠加白羽缩小 / 黑羽变大动态缩放）
@@ -10064,7 +10107,7 @@
         ctx.save();
         ctx.translate(f.x, fy);
         ctx.rotate(-0.42 + Math.sin(f.phase * 0.75) * 0.22);
-        const pulse = 1 + Math.sin(f.phase * 1.4) * 0.08;
+        const pulse = (f.kind === "rainbow" ? 1.16 : 1.0) * (1 + Math.sin(f.phase * 1.4) * 0.08);
         ctx.scale(pulse, pulse);
 
         if (f.kind === "rainbow") {
@@ -10229,7 +10272,10 @@
         ctx.fillText(`${icarus.score}  /  最佳 ${icarus.best}${rankTxt}`, w / 2, h / 2 - 2);
         ctx.fillStyle = dark ? "rgba(240,234,224,0.65)" : "#7A6A56";
         ctx.font = "400 11px 'Mona Sans', system-ui, sans-serif";
-        ctx.fillText(icarus.isNewRecord ? "新纪录 · 点击或按空格再来" : "点击或按 空格 再来", w / 2, h / 2 + 17);
+        const retryHint = icarus.gameoverLock > 0
+          ? "已结算…"
+          : (icarus.isNewRecord ? "新纪录 · 点击或按空格再来" : "点击或按 空格 再来");
+        ctx.fillText(retryHint, w / 2, h / 2 + 17);
       }
 
       ctx.restore();

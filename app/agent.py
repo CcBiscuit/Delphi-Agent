@@ -496,7 +496,13 @@ class CodingAgent:
             if not content:
                 return {"ok": True, "exists": False, "content": "", "summary": "当前工作区尚未生成 index.html"}, None
             line_count = len(content.splitlines())
-            return {"ok": True, "exists": True, "content": content, "summary": f"已读取 {line_count} 行代码"}, None
+            res_read: dict[str, Any] = {"ok": True, "exists": True, "content": content, "summary": f"已读取 {line_count} 行代码"}
+            if line_count >= 700:
+                res_read["hint"] = (
+                    f"当前文件已有 {line_count} 行，整文件 write_file 极易触发输出长度截断失败。"
+                    "请务必使用 patch_file(edits=[{old_str, new_str}, ...]) 做局部精确修改！"
+                )
+            return res_read, None
 
         if name == "write_file":
             html = args.get("content", "")
@@ -769,18 +775,44 @@ class CodingAgent:
                     for tc in tool_calls:
                         t_name = tc.function.name
                         raw_args = tc.function.arguments or "{}"
+                        parse_failed = False
                         try:
                             parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                            if not isinstance(parsed_args, dict):
+                                parsed_args = {}
+                                parse_failed = True
                         except json.JSONDecodeError:
                             parsed_args = {}
+                            parse_failed = True
 
-                        args_preview = _summarize_args(t_name, parsed_args)
+                        args_preview = "参数过长被截断，准备改用局部修改" if parse_failed else _summarize_args(t_name, parsed_args)
                         yield {"type": "tool_call", "name": t_name, "args_preview": args_preview}
                         # 本地极速工具（读取/校验）在真实运行时留 0.55s 展示动效，避免 1ms 一闪而过
-                        if self._client_factory is None and t_name in {"read_file", "validate_html"}:
+                        if self._client_factory is None and not parse_failed and t_name in {"read_file", "validate_html"}:
                             await asyncio.sleep(0.55)
 
-                        tool_result, code_event = self._execute_tool(project_id, t_name, parsed_args)
+                        if parse_failed:
+                            if t_name == "write_file" and self.workspace_mgr.has_code(project_id):
+                                tool_result = {
+                                    "ok": False,
+                                    "error": (
+                                        "本次 write_file 的 JSON 参数因整文件过长被截断，未能写入。"
+                                        "严禁继续整文件重写！请立即改用 patch_file(edits=[{old_str, new_str}, ...]) 仅替换需要改动的代码片段。"
+                                    ),
+                                    "summary": "整页内容过长已截断，自动切换为局部修改",
+                                }
+                            else:
+                                tool_result = {
+                                    "ok": False,
+                                    "error": (
+                                        "工具参数 JSON 解析失败（输出可能被截断或含非法转义）。"
+                                        "请精简单次输出体积，若是在修改已有文件请改用 patch_file(edits=[...]) 局部替换。"
+                                    ),
+                                    "summary": "单次输出超长被截断，正在精简重试",
+                                }
+                            code_event = None
+                        else:
+                            tool_result, code_event = self._execute_tool(project_id, t_name, parsed_args)
                         ok = bool(tool_result.get("ok", False))
                         summary = tool_result.get("summary", "执行完成" if ok else "执行失败")
 
