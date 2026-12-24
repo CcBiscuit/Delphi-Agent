@@ -3938,6 +3938,7 @@
     // Pythia 神谕文案（去掉“代码”二字，贴合德尔斐神谕体验）
     const TOOL_LABELS = {
       read_file: "解读神谕",
+      search_code: "检索神谕",
       write_file: "转述神谕",
       patch_file: "修订神谕",
       validate_html: "验证神谕",
@@ -3945,6 +3946,7 @@
 
     const TOOL_ACTIVE_TEXT = {
       read_file: "Pythia 正在解读神谕…",
+      search_code: "Pythia 正在检索神谕…",
       write_file: "Pythia 正在转述神谕…",
       patch_file: "Pythia 正在转述神谕…",
       validate_html: "Pythia 正在验证神谕…",
@@ -4029,7 +4031,7 @@
 
     function toolSketchKind(toolName) {
       if (toolName === "write_file" || toolName === "patch_file") return "write";
-      if (toolName === "read_file") return "read";
+      if (toolName === "read_file" || toolName === "search_code") return "read";
       if (toolName === "validate_html") return "validate";
       return "oracle";
     }

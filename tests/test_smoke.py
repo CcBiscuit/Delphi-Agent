@@ -1267,12 +1267,121 @@ def run_all_tests() -> None:
             assert any(e.get("type") == "done" and e.get("reply") == "g2 done" for e in q_evts)
             assert "concurrency" in client.get("/api/health").json()
             print("[PASS] 25. 模型层 429 自动降级、并发排队闸门、微调防误判、灰区检测与运行时质检升级验收通过")
+
+            # 26. 大文件渐进式加载（>=600行自动大纲过滤 CSS 噪音）、search_code 级联引用检索、行切片读取与网关 content="" 兼容验收
+            pid_big = client.post("/api/projects", json={"title": "大文件渐进读取测试", "mode": "game"}, headers=alice_headers).json()["meta"]["id"]
+            css_noise = "\n".join(f".css-noise-rule-{i} {{ margin: {i % 12}px; padding: 2px; }}" for i in range(1, 620))
+            big_html = "\n".join(
+                [
+                    "<!DOCTYPE html>",
+                    "<html lang=\"zh-CN\">",
+                    "<head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><title>三国杀标准版</title>",
+                    "<style>",
+                    css_noise,
+                    "</style>",
+                    "</head>",
+                    "<body>",
+                    "<main id=\"battleArena\"><div id=\"handZone\"></div><div id=\"logPanel\"></div></main>",
+                    "<script>",
+                    "const GAME_STATE = { phase: 'play', players: [], turn: 0 };",
+                    "const HERO_HOOKS = { onCardLost: [], onHpChange: [] };",
+                    "function emitHook(hookName, ctx) {",
+                    "  const list = HERO_HOOKS[hookName] || [];",
+                    "  list.forEach(fn => fn(ctx));",
+                    "}",
+                    "function transferCards(fromPlayer, toPlayer, cards) {",
+                    "  emitHook('onCardLost', { from: fromPlayer, cards });",
+                    "  return cards.length;",
+                    "}",
+                    "function skillRende(liubei, target, cards) {",
+                    "  const moved = transferCards(liubei, target, cards);",
+                    "  if (moved >= 2) { liubei.hp += 1; emitHook('onHpChange', { target: liubei }); }",
+                    "}",
+                    "function handleTurnEnd(player) {",
+                    "  if (player.hand && player.hand.length > player.hp) { transferCards(player, null, []); }",
+                    "}",
+                    "</script>",
+                    "</body>",
+                    "</html>",
+                ]
+            )
+            ws.write_code(pid_big, big_html, summary="写入600+行大文件")
+            probe_agent = CodingAgent(ws, usage_tracker=usage)
+
+            # 26a) 小文件仍返回全量，>=600行大文件未传行范围时自动返回结构大纲且过滤 CSS 噪音
+            r_small_read, _ = probe_agent._execute_tool(pid_esc, "read_file", {})
+            assert r_small_read.get("mode") == "full"
+
+            r_outline, _ = probe_agent._execute_tool(pid_big, "read_file", {})
+            assert r_outline.get("ok") is True and r_outline.get("mode") == "outline", r_outline
+            outline_body = r_outline.get("content", "")
+            assert len(outline_body) < len(big_html) // 3, "大纲未能显著压缩超大 CSS 噪音"
+            assert "css-noise-rule-300" not in outline_body
+            assert "battleArena" in outline_body and "GAME_STATE" in outline_body
+            assert "emitHook" in outline_body and "transferCards" in outline_body and "skillRende" in outline_body
+
+            # 26b) search_code 精准检索全部引用处 + 行范围切片读取
+            r_search, _ = probe_agent._execute_tool(pid_big, "search_code", {"query": "transferCards", "context_lines": 1})
+            assert r_search.get("ok") is True and r_search.get("total_matches") == 3, r_search
+            assert len(r_search.get("match_lines", [])) == 3
+            assert ">>>" in r_search.get("content", "") and "skillRende" in r_search.get("content", "")
+
+            first_hit = r_search["match_lines"][0]
+            r_slice, _ = probe_agent._execute_tool(pid_big, "read_file", {"start_line": first_hit, "end_line": first_hit + 12})
+            assert r_slice.get("ok") is True and r_slice.get("mode") == "slice", r_slice
+            assert "function transferCards" in r_slice.get("content", "")
+            assert "css-noise-rule-1" not in r_slice.get("content", "")
+
+            # 26c) 端到端链路核验：assistant 带 tool_calls 的消息 content 使用 "" 而非 None（兼容千问/中转网关）
+            seen_assistant_contents: list[Any] = []
+
+            class _GatewayCheckCompletions:
+                def __init__(self, script_responses: list[Any]) -> None:
+                    self._script = list(script_responses)
+
+                async def create(self, **kwargs: Any) -> Any:
+                    for m in kwargs.get("messages") or []:
+                        if m.get("role") == "assistant" and m.get("tool_calls"):
+                            seen_assistant_contents.append(m.get("content"))
+                    return self._script.pop(0)
+
+            class _GatewayCheckClient:
+                def __init__(self, script_responses: list[Any]) -> None:
+                    self.chat = SimpleNamespace(completions=_GatewayCheckCompletions(script_responses))
+
+            gw_client = _GatewayCheckClient(
+                [
+                    _tool_call_response([("gw_1", "read_file", {})]),
+                    _tool_call_response([("gw_2", "search_code", {"query": "transferCards", "context_lines": 2})]),
+                    _tool_call_response([("gw_3", "patch_file", {"old_str": "if (moved >= 2) { liubei.hp += 1;", "new_str": "if (moved >= 2 && liubei.hp < 4) { liubei.hp += 1;", "summary": "修正仁德回血上限"})]),
+                    _tool_call_response([("gw_4", "validate_html", {})]),
+                    _msg_response("已按引用检索核对并修正仁德回血上限。"),
+                ]
+            )
+            gw_agent = CodingAgent(ws, client_factory=lambda cfg: gw_client, usage_tracker=usage)
+
+            async def _run_gw_test() -> list[dict[str, Any]]:
+                out: list[dict[str, Any]] = []
+                async for evt in gw_agent.run_stream(
+                    project_id=pid_big,
+                    user_message="修复仁德回血上限",
+                    mode="game",
+                    llm_config={"base_url": "https://api.deepseek.com/v1", "api_key": "sk-p", "model": "deepseek-chat"},
+                ):
+                    out.append(evt)
+                return out
+
+            gw_evts = _asyncio.run(_run_gw_test())
+            assert any(e.get("type") == "done" and "修正仁德回血上限" in e.get("reply", "") for e in gw_evts)
+            assert seen_assistant_contents and all(c == "" for c in seen_assistant_contents), seen_assistant_contents
+            assert "liubei.hp < 4" in ws.read_code(pid_big, with_line_numbers=False)
+            print("[PASS] 26. 大文件自动大纲过滤噪音、search_code 级联引用检索、行切片读取与网关 content=\"\" 兼容验证通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
             app_main.app_storage_mgr = orig_app_storage
 
-        print("\n全部 25 项冒烟验收测试通过！")
+        print("\n全部 26 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent

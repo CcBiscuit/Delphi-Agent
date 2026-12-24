@@ -310,6 +310,294 @@ class WorkspaceManager:
         lines = content.splitlines()
         return "\n".join(f"{idx:4d} | {line}" for idx, line in enumerate(lines, start=1))
 
+    @staticmethod
+    def extract_code_outline(html_content: str) -> str:
+        """
+        零成本纯 Python 提取大文件单页 HTML 的结构大纲（过滤海量 CSS/SVG 静态噪音）：
+        - 标注 <head> / <style> / <body> / <script> 区块起止行；
+        - 列出 <body> 关键 DOM 区块 ID；
+        - 列出 <script> 全局状态/配置常量、事件钩子/派发器与全部 function/class/顶层箭头函数行号索引。
+        """
+        lines = (html_content or "").splitlines()
+        total_lines = len(lines)
+        total_bytes = len((html_content or "").encode("utf-8"))
+
+        style_ranges: list[tuple[int, int]] = []
+        script_ranges: list[tuple[int, int]] = []
+        body_start: int | None = None
+        body_end: int | None = None
+
+        in_style = False
+        style_s = 0
+        in_script = False
+        script_s = 0
+
+        for idx, raw in enumerate(lines, start=1):
+            low = raw.lower()
+            if body_start is None and re.search(r"<body\b", low):
+                body_start = idx
+            if re.search(r"</body\s*>", low):
+                body_end = idx
+
+            if not in_style and re.search(r"<style\b", low):
+                style_s = idx
+                in_style = True
+                if re.search(r"</style\s*>", low):
+                    style_ranges.append((style_s, idx))
+                    in_style = False
+            elif in_style and re.search(r"</style\s*>", low):
+                style_ranges.append((style_s, idx))
+                in_style = False
+
+            if not in_script and re.search(r"<script\b", low):
+                # 忽略外链 CDN <script src="...">...</script> 的空单行，保留内联逻辑脚本
+                has_src = bool(re.search(r"<script\b[^>]*\bsrc\s*=", low))
+                if not has_src:
+                    script_s = idx
+                    in_script = True
+                    if re.search(r"</script\s*>", low):
+                        if idx > script_s:
+                            script_ranges.append((script_s, idx))
+                        in_script = False
+            elif in_script and re.search(r"</script\s*>", low):
+                script_ranges.append((script_s, idx))
+                in_script = False
+
+        if in_style:
+            style_ranges.append((style_s, total_lines))
+        if in_script:
+            script_ranges.append((script_s, total_lines))
+
+        def _in_ranges(ln: int, ranges: list[tuple[int, int]]) -> bool:
+            return any(s <= ln <= e for s, e in ranges)
+
+        # 1) 提取 <body> 中的主要 DOM 区块 ID（跳过 <style> / <script> / <svg> 内部细节）
+        dom_ids: list[str] = []
+        seen_ids: set[str] = set()
+        in_svg = False
+        b_start = body_start or 1
+        b_end = body_end or total_lines
+        dom_tag_re = re.compile(r"<([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*\bid\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+        for idx in range(b_start, min(b_end, total_lines) + 1):
+            raw = lines[idx - 1]
+            low = raw.lower()
+            if _in_ranges(idx, style_ranges) or _in_ranges(idx, script_ranges):
+                continue
+            if "<svg" in low:
+                in_svg = True
+            if in_svg:
+                if "</svg>" in low:
+                    in_svg = False
+                continue
+            for tag, elem_id in dom_tag_re.findall(raw):
+                if elem_id in seen_ids:
+                    continue
+                seen_ids.add(elem_id)
+                dom_ids.append(f"L{idx} <{tag.lower()} id=\"{elem_id}\">")
+                if len(dom_ids) >= 36:
+                    break
+            if len(dom_ids) >= 36:
+                break
+
+        # 2) 提取 <script> 内的全局状态/配置常量、事件钩子、函数与类定义
+        state_items: list[str] = []
+        hook_items: list[str] = []
+        fn_items: list[str] = []
+
+        re_state = re.compile(
+            r"^\s{0,4}(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(\{|\[|new\s+(?:Map|Set|AudioContext)|document\.getElementById)"
+        )
+        re_fn = re.compile(r"^\s{0,6}(?:export\s+)?(async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(([^)]{0,80})\)")
+        re_class = re.compile(r"^\s{0,6}(?:export\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)")
+        re_arrow = re.compile(
+            r"^\s{0,4}(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]{0,80}\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>"
+        )
+        re_hook = re.compile(
+            r"\b(on[A-Z][A-Za-z0-9_]*|emit(?:Event|Hook)?|dispatch(?:Event|Hook)?|trigger(?:Hook|Skill|Event)|registerHook|EventBus|HOOKS|EVENTS)\b"
+        )
+
+        for s_start, s_end in script_ranges:
+            for idx in range(s_start + 1, min(s_end, total_lines)):
+                raw = lines[idx - 1]
+                stripped = raw.strip()
+                if not stripped or stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+                    continue
+
+                m_class = re_class.match(raw)
+                if m_class:
+                    fn_items.append(f"L{idx} class {m_class.group(1)}")
+                    continue
+
+                m_fn = re_fn.match(raw)
+                if m_fn:
+                    prefix = "async " if m_fn.group(1) else ""
+                    name = m_fn.group(2)
+                    params = m_fn.group(3).strip()
+                    sig = f"L{idx} {prefix}function {name}({params})"
+                    fn_items.append(sig)
+                    if re_hook.search(name) and len(hook_items) < 25:
+                        hook_items.append(sig)
+                    continue
+
+                m_arrow = re_arrow.match(raw)
+                if m_arrow:
+                    name = m_arrow.group(1)
+                    sig = f"L{idx} const {name} = (...) =>"
+                    fn_items.append(sig)
+                    if re_hook.search(name) and len(hook_items) < 25:
+                        hook_items.append(sig)
+                    continue
+
+                m_state = re_state.match(raw)
+                if m_state and len(state_items) < 35:
+                    var_name = m_state.group(1)
+                    kind = m_state.group(2)
+                    preview = stripped[:90] + ("…" if len(stripped) > 90 else "")
+                    state_items.append(f"L{idx} {var_name} ({kind}...) | {preview}")
+                    if re_hook.search(var_name) and len(hook_items) < 25:
+                        hook_items.append(f"L{idx} {var_name}")
+                    continue
+
+                if len(hook_items) < 25 and re_hook.search(stripped) and (
+                    ":" in stripped or "function" in stripped or "=>" in stripped
+                ):
+                    hook_items.append(f"L{idx} {stripped[:85]}")
+
+        out: list[str] = [
+            f"# index.html 结构大纲（共 {total_lines} 行 / {total_bytes:,} 字节，已过滤 CSS/SVG 静态噪音）",
+            "",
+            "## 1. 文档区块行号范围",
+        ]
+        if style_ranges:
+            style_desc = ", ".join(f"L{s}-L{e} ({e - s + 1}行)" for s, e in style_ranges)
+            out.append(f"- <style> 样式区块：{style_desc}")
+        if body_start is not None:
+            out.append(f"- <body> 主体区域：L{body_start}-L{body_end or total_lines}")
+        if script_ranges:
+            script_desc = ", ".join(f"L{s}-L{e} ({e - s + 1}行)" for s, e in script_ranges)
+            out.append(f"- <script> 逻辑区块：{script_desc}")
+
+        if dom_ids:
+            out.append("")
+            out.append(f"## 2. DOM 主要区块 ID（{len(dom_ids)} 处）")
+            out.extend(f"- {item}" for item in dom_ids)
+
+        if state_items:
+            out.append("")
+            out.append(f"## 3. 全局状态与配置常量（{len(state_items)} 处）")
+            out.extend(f"- {item}" for item in state_items)
+
+        if hook_items:
+            out.append("")
+            out.append(f"## 4. 核心事件钩子 / 派发器线索（{len(hook_items)} 处）")
+            out.extend(f"- {item}" for item in hook_items)
+
+        if fn_items:
+            shown_fns = fn_items[:90]
+            out.append("")
+            extra = f"（展示前 {len(shown_fns)} / 共 {len(fn_items)} 个）" if len(fn_items) > len(shown_fns) else f"（共 {len(fn_items)} 个）"
+            out.append(f"## 5. 函数与类索引 {extra}")
+            out.extend(f"- {item}" for item in shown_fns)
+
+        out.append("")
+        out.append(
+            "💡 使用指南：请先用 search_code(query) 定位目标函数、共享状态字段（如 hand/hp/phase）的全部引用处，"
+            "再用 read_file(start_line=..., end_line=...) 精准切片读取需要修改的代码区间，最后一次性用 patch_file(edits=[...]) 局部提交。"
+        )
+        return "\n".join(out)
+
+    def search_code(
+        self,
+        project_id: str,
+        query: str,
+        *,
+        context_lines: int = 3,
+        max_matches: int = 25,
+        case_sensitive: bool = False,
+    ) -> dict[str, Any]:
+        """在当前项目 index.html 中按关键词/符号名检索全部引用位置（类似 IDE Find All References）。"""
+        pdir = self._ensure_exists(project_id)
+        index_file = pdir / "index.html"
+        if not index_file.is_file():
+            return {"ok": False, "error": "当前项目尚未生成 index.html。", "summary": "尚未生成页面"}
+
+        q = (query or "").strip()
+        if not q:
+            return {"ok": False, "error": "query 不能为空，请提供要检索的函数名、状态字段或关键字。", "summary": "检索关键词为空"}
+
+        ctx = max(0, min(8, int(context_lines if context_lines is not None else 3)))
+        limit = max(1, min(40, int(max_matches if max_matches is not None else 25)))
+
+        raw = index_file.read_text(encoding="utf-8")
+        lines = raw.splitlines()
+        total_lines = len(lines)
+
+        needle = q if case_sensitive else q.lower()
+        hit_indices: list[int] = []
+        for idx, line in enumerate(lines, start=1):
+            hay = line if case_sensitive else line.lower()
+            if needle in hay:
+                hit_indices.append(idx)
+
+        total_matches = len(hit_indices)
+        if total_matches == 0:
+            return {
+                "ok": True,
+                "query": q,
+                "total_matches": 0,
+                "shown_matches": 0,
+                "total_lines": total_lines,
+                "match_lines": [],
+                "content": f"未在 index.html（共 {total_lines} 行）中找到与「{q}」匹配的代码。",
+                "summary": f"未找到「{q}」的引用",
+            }
+
+        shown_hits = hit_indices[:limit]
+        hit_set = set(shown_hits)
+        # 合并重叠上下文窗口，避免相邻命中重复输出源码行
+        windows: list[tuple[int, int]] = []
+        for ln in shown_hits:
+            s = max(1, ln - ctx)
+            e = min(total_lines, ln + ctx)
+            if windows and s <= windows[-1][1] + 1:
+                windows[-1] = (windows[-1][0], max(windows[-1][1], e))
+            else:
+                windows.append((s, e))
+
+        blocks: list[str] = []
+        total_chars = 0
+        max_chars = 12_000
+        truncated = False
+        for w_start, w_end in windows:
+            chunk_lines = [f"--- L{w_start}-L{w_end} ---"]
+            for ln in range(w_start, w_end + 1):
+                mark = ">>>" if ln in hit_set else "   "
+                chunk_lines.append(f"{mark} {ln:4d} | {lines[ln - 1]}")
+            block_str = "\n".join(chunk_lines)
+            if total_chars + len(block_str) > max_chars and blocks:
+                truncated = True
+                break
+            blocks.append(block_str)
+            total_chars += len(block_str) + 2
+
+        header = f"检索「{q}」：共命中 {total_matches} 处（行号：{', '.join(str(x) for x in shown_hits)}"
+        if total_matches > len(shown_hits):
+            header += f" … 仅展示前 {len(shown_hits)} 处"
+        header += "）"
+        if truncated:
+            header += "（部分片段因长度上限已截断，请缩小关键词或用 read_file 按行读取）"
+
+        return {
+            "ok": True,
+            "query": q,
+            "total_matches": total_matches,
+            "shown_matches": len(shown_hits),
+            "total_lines": total_lines,
+            "match_lines": shown_hits,
+            "content": header + "\n\n" + "\n\n".join(blocks),
+            "summary": f"检索「{q}」命中 {total_matches} 处（L{shown_hits[0]} 等）",
+        }
+
     def write_code(
         self,
         project_id: str,

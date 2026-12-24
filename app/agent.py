@@ -27,6 +27,7 @@ MAX_REACT_STEPS = 8
 HISTORY_WINDOW = 10
 COMPACT_BATCH_SIZE = 4
 MICRO_COMPACT_CHAR_THRESHOLD = 1600
+LARGE_FILE_OUTLINE_LINES = 600
 _LLM_RETRY_ATTEMPTS = 2
 _PRIMARY_COOLDOWN_SECONDS = 45.0
 _PRIMARY_COOLDOWN_UNTIL: dict[tuple[str, str], float] = {}
@@ -258,7 +259,7 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "读取当前项目的 index.html 源码（带行号），用于理解现状或定位待修改/待修复的片段。大文件可传 start_line / end_line 按行范围分片读取。",
+            "description": "读取当前项目的 index.html 源码（带行号）。若文件小于 600 行，默认返回全量源码；若文件 >= 600 行且未传 start_line/end_line，自动返回零噪音的结构大纲（区块范围、DOM ID、全局状态与函数索引），随后请传 start_line / end_line 按行范围精准切片读取目标区间。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -268,14 +269,43 @@ TOOLS: list[dict[str, Any]] = [
                     },
                     "start_line": {
                         "type": "integer",
-                        "description": "可选：起始行号（从 1 开始），用于 800 行以上大文件分段读取。",
+                        "description": "可选：起始行号（从 1 开始），用于大文件精准切片读取。",
                     },
                     "end_line": {
                         "type": "integer",
-                        "description": "可选：结束行号（含），用于 800 行以上大文件分段读取。",
+                        "description": "可选：结束行号（含），用于大文件精准切片读取。",
                     },
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_code",
+            "description": "在当前项目 index.html 中按函数名、状态字段或关键词精准检索全部引用位置及前后上下文行（类似 IDE Find All References）。修改共享状态（如 hand/hp/phase/score）或公共函数前，必须先用此工具排查全部联动引用，防止改 A 坏 B。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "要检索的函数名、变量名、状态字段、DOM ID 或关键字。",
+                    },
+                    "context_lines": {
+                        "type": "integer",
+                        "description": "每处命中前后展示的上下文行数，默认 3（0~8）。",
+                    },
+                    "max_matches": {
+                        "type": "integer",
+                        "description": "最多展示多少处命中，默认 25（1~40）。",
+                    },
+                    "case_sensitive": {
+                        "type": "boolean",
+                        "description": "是否区分大小写，默认 false。",
+                    },
+                },
+                "required": ["query"],
             },
         },
     },
@@ -384,7 +414,14 @@ def _summarize_args(name: str, args: dict[str, Any]) -> str:
             return f"{summary}（合并 {len(edits)} 处改动）"
         return f"{summary}"
     if name == "read_file":
+        s_line = args.get("start_line")
+        e_line = args.get("end_line")
+        if isinstance(s_line, int) or isinstance(e_line, int):
+            return f"阅读第 {s_line or 1}-{e_line or '末'} 行片段"
         return "读取当前作品内容"
+    if name == "search_code":
+        q = str(args.get("query") or "").strip()[:36]
+        return f"检索「{q}」的全部引用" if q else "检索关联引用"
     if name == "validate_html":
         return "检查页面结构与完整性"
     return json.dumps(args, ensure_ascii=False)[:80]
@@ -452,7 +489,7 @@ def _compact_stale_turn_observations(messages: list[dict[str, Any]]) -> int:
         elif role == "tool":
             tc_id = str(msg.get("tool_call_id") or "")
             fn_name = tc_meta.get(tc_id, ("", -1, -1))[0]
-            if fn_name in {"read_file", "write_file", "patch_file"}:
+            if fn_name in {"read_file", "search_code", "write_file", "patch_file"}:
                 try:
                     parsed = json.loads(str(msg.get("content") or "{}"))
                 except Exception:
@@ -466,13 +503,13 @@ def _compact_stale_turn_observations(messages: list[dict[str, Any]]) -> int:
     latest_code_msg_idx = code_event_indices[-1][0]
     saved_chars = 0
 
-    # 1) 折叠已被后续代码操作取代的旧 read_file 大段输出
+    # 1) 折叠已被后续代码操作取代的旧 read_file / search_code 大段输出
     for idx, msg in enumerate(messages):
         if idx >= latest_code_msg_idx or msg.get("role") != "tool":
             continue
         tc_id = str(msg.get("tool_call_id") or "")
         fn_name = tc_meta.get(tc_id, ("", -1, -1))[0]
-        if fn_name != "read_file":
+        if fn_name not in {"read_file", "search_code"}:
             continue
         raw_content = str(msg.get("content") or "")
         if len(raw_content) < MICRO_COMPACT_CHAR_THRESHOLD:
@@ -733,35 +770,80 @@ class CodingAgent:
         """执行单个工具，返回 (工具结果字典, 可选的 code_updated 事件)。"""
         if name == "read_file":
             with_lines = bool(args.get("with_line_numbers", True))
-            content = self.workspace_mgr.read_code(project_id, with_line_numbers=with_lines)
-            if not content:
+            raw_code = self.workspace_mgr.read_code(project_id, with_line_numbers=False)
+            if not raw_code:
                 return {"ok": True, "exists": False, "content": "", "summary": "当前工作区尚未生成 index.html"}, None
-            all_lines = content.splitlines()
-            total_lines = len(all_lines)
+            raw_lines = raw_code.splitlines()
+            total_lines = len(raw_lines)
             start_line = args.get("start_line")
             end_line = args.get("end_line")
-            if isinstance(start_line, int) or isinstance(end_line, int):
+            has_range = isinstance(start_line, int) or isinstance(end_line, int)
+
+            if not has_range and total_lines >= LARGE_FILE_OUTLINE_LINES:
+                outline = self.workspace_mgr.extract_code_outline(raw_code)
+                return {
+                    "ok": True,
+                    "exists": True,
+                    "mode": "outline",
+                    "total_lines": total_lines,
+                    "total_bytes": len(raw_code.encode("utf-8")),
+                    "content": outline,
+                    "summary": f"已提取大文件结构大纲（共 {total_lines} 行）",
+                    "hint": (
+                        f"当前文件已有 {total_lines} 行，已自动启用大纲模式避免上下文过载与限流。"
+                        "严禁整文件 write_file！请结合 search_code(query) 检索联动引用，并用 read_file(start_line, end_line) 切片读取目标代码后再批量 patch_file。"
+                    ),
+                }, None
+
+            if has_range:
                 s_idx = max(1, int(start_line or 1))
-                e_idx = min(total_lines, int(end_line or total_lines))
+                default_end = min(total_lines, s_idx + 250) if end_line is None else int(end_line)
+                e_idx = min(total_lines, default_end)
                 if e_idx < s_idx:
                     e_idx = min(total_lines, s_idx + 200)
-                sliced = "\n".join(all_lines[s_idx - 1 : e_idx])
+                if with_lines:
+                    sliced = "\n".join(f"{ln:4d} | {raw_lines[ln - 1]}" for ln in range(s_idx, e_idx + 1))
+                else:
+                    sliced = "\n".join(raw_lines[s_idx - 1 : e_idx])
                 res_read: dict[str, Any] = {
                     "ok": True,
                     "exists": True,
+                    "mode": "slice",
                     "content": sliced,
                     "total_lines": total_lines,
                     "range": f"{s_idx}-{e_idx}",
                     "summary": f"已读取第 {s_idx}-{e_idx} 行（共 {total_lines} 行）",
                 }
             else:
-                res_read = {"ok": True, "exists": True, "content": content, "total_lines": total_lines, "summary": f"已读取 {total_lines} 行代码"}
-            if total_lines >= 700:
+                full_content = (
+                    "\n".join(f"{idx:4d} | {line}" for idx, line in enumerate(raw_lines, start=1))
+                    if with_lines
+                    else raw_code
+                )
+                res_read = {
+                    "ok": True,
+                    "exists": True,
+                    "mode": "full",
+                    "content": full_content,
+                    "total_lines": total_lines,
+                    "summary": f"已读取 {total_lines} 行代码",
+                }
+            if total_lines >= LARGE_FILE_OUTLINE_LINES:
                 res_read["hint"] = (
                     f"当前文件已有 {total_lines} 行，整文件 write_file 极易触发输出长度截断失败。"
-                    "请务必使用 patch_file(edits=[{old_str, new_str}, ...]) 做局部精确修改；如需分片查看可传 start_line/end_line。"
+                    "若改动涉及共享状态或公共函数，请先用 search_code(query) 核查全部引用处，再使用 patch_file(edits=[{old_str, new_str}, ...]) 局部修改。"
                 )
             return res_read, None
+
+        if name == "search_code":
+            res_search = self.workspace_mgr.search_code(
+                project_id,
+                query=str(args.get("query") or ""),
+                context_lines=int(args.get("context_lines", 3) if isinstance(args.get("context_lines"), int) else 3),
+                max_matches=int(args.get("max_matches", 25) if isinstance(args.get("max_matches"), int) else 25),
+                case_sensitive=bool(args.get("case_sensitive", False)),
+            )
+            return res_search, None
 
         if name == "write_file":
             html = args.get("content", "")
@@ -944,18 +1026,21 @@ class CodingAgent:
         llm_config: dict[str, str],
         using_fallback: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
-        """复杂任务第 3 阶段：质检与修复师（仅限 patch_file / validate_html，最多 2 步，失败不破坏已有成果）。"""
-        reviewer_tools = [t for t in TOOLS if t["function"]["name"] in {"patch_file", "validate_html"}]
+        """复杂任务第 3 阶段：质检与修复师（仅限只读检索 + patch_file / validate_html，严禁 write_file，最多 2 步）。"""
+        reviewer_allowed = {"search_code", "read_file", "patch_file", "validate_html"}
+        reviewer_tools = [t for t in TOOLS if t["function"]["name"] in reviewer_allowed]
         code_now = self.workspace_mgr.read_code(project_id, with_line_numbers=False)
         if not code_now.strip():
             return
         val_now = self.workspace_mgr.validate_html(code_now)
-        # 截断超长源码的头尾关键结构，控制质检 Token 成本
+        # 截断超长源码的头尾关键结构，并附上零成本大纲，控制质检 Token 成本同时支持按需 search_code 精准定位
         if len(code_now) > 28_000:
+            outline_now = self.workspace_mgr.extract_code_outline(code_now)
             code_excerpt = (
-                code_now[:14_000]
-                + f"\n<!-- ... 中间省略 {len(code_now) - 28_000} 字符 ... -->\n"
-                + code_now[-14_000:]
+                f"{outline_now}\n\n"
+                + code_now[:10_000]
+                + f"\n<!-- ... 中间省略 {len(code_now) - 20_000} 字符，可用 search_code 或 read_file(start_line, end_line) 查核 ... -->\n"
+                + code_now[-10_000:]
             )
         else:
             code_excerpt = code_now
@@ -1007,7 +1092,7 @@ class CodingAgent:
             review_msgs.append(
                 {
                     "role": "assistant",
-                    "content": r_content or None,
+                    "content": r_content or "",
                     "tool_calls": [
                         {
                             "id": tc.id,
@@ -1023,8 +1108,8 @@ class CodingAgent:
             )
             for tc in r_tcs:
                 t_name = tc.function.name
-                if t_name not in {"patch_file", "validate_html"}:
-                    tool_res: dict[str, Any] = {"ok": False, "error": "质检阶段仅允许使用 patch_file 与 validate_html", "summary": "已拦截越权工具"}
+                if t_name not in reviewer_allowed:
+                    tool_res: dict[str, Any] = {"ok": False, "error": "质检阶段仅允许使用 search_code、read_file、patch_file 与 validate_html", "summary": "已拦截越权工具"}
                     code_ev = None
                     args_prev = t_name
                 else:
@@ -1266,7 +1351,7 @@ class CodingAgent:
                                             slot["name"] += fn.name
                                         if getattr(fn, "arguments", None):
                                             slot["arguments"] += fn.arguments
-                                    if slot["name"] in {"read_file", "write_file", "patch_file", "validate_html"} and idx not in announced_tools:
+                                    if slot["name"] in {"read_file", "search_code", "write_file", "patch_file", "validate_html"} and idx not in announced_tools:
                                         announced_tools.add(idx)
                                         yield {"type": "activity", "tool": slot["name"]}
 
@@ -1405,10 +1490,10 @@ class CodingAgent:
                         yield {"type": "thinking", "content": assistant_content.strip()}
                         steps_log.append({"type": "thinking", "content": assistant_content.strip()[:400]})
 
-                    # 将助手工具调用消息写入上下文
+                    # 将助手工具调用消息写入上下文（使用空字符串 "" 而非 None，确保兼容千问/Gemini/中转网关）
                     assistant_payload: dict[str, Any] = {
                         "role": "assistant",
-                        "content": assistant_content or None,
+                        "content": assistant_content or "",
                         "tool_calls": [
                             {
                                 "id": tc.id,
@@ -1438,8 +1523,8 @@ class CodingAgent:
 
                         args_preview = "参数过长被截断，准备改用局部修改" if parse_failed else _summarize_args(t_name, parsed_args)
                         yield {"type": "tool_call", "name": t_name, "args_preview": args_preview}
-                        # 本地极速工具（读取/校验）在真实运行时留 0.55s 展示动效，避免 1ms 一闪而过
-                        if self._client_factory is None and not parse_failed and t_name in {"read_file", "validate_html"}:
+                        # 本地极速工具（读取/检索/校验）在真实运行时留 0.55s 展示动效，避免 1ms 一闪而过
+                        if self._client_factory is None and not parse_failed and t_name in {"read_file", "search_code", "validate_html"}:
                             await asyncio.sleep(0.55)
 
                         if parse_failed:
