@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import re
 import threading
 import time
@@ -70,6 +72,24 @@ app = FastAPI(
     redoc_url=None if DELPHI_ENV == "production" else "/redoc",
     openapi_url=None if DELPHI_ENV == "production" else "/openapi.json",
 )
+
+
+class _HealthAccessLogFilter(logging.Filter):
+    """过滤容器健康检查对 /api/health 的 200 刷屏访问日志，确保线上排错日志清晰可读。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not ('"GET /api/health ' in msg and " 200" in msg)
+
+
+_uvicorn_access_logger = logging.getLogger("uvicorn.access")
+if not any(isinstance(f, _HealthAccessLogFilter) for f in _uvicorn_access_logger.filters):
+    _uvicorn_access_logger.addFilter(_HealthAccessLogFilter())
+if not logging.getLogger("delphi.agent").handlers:
+    _agent_handler = logging.StreamHandler()
+    _agent_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logging.getLogger("delphi.agent").addHandler(_agent_handler)
+    logging.getLogger("delphi.agent").setLevel(logging.INFO)
 
 _MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024  # 4 MB（满足 2MB Base64 头像上传，拦截超大请求体 DoS）
 
@@ -2274,8 +2294,49 @@ def rollback_project(
 
 
 # ---------------------------------------------------------------------------
-# Agent 对话、润色、运行时报错自修复（SSE 流式）
+# Agent 对话、润色、运行时报错自修复（SSE 流式 + 心跳保活）
 # ---------------------------------------------------------------------------
+async def _sse_stream_with_heartbeat(
+    raw_gen: AsyncGenerator[dict[str, Any], None],
+    heartbeat_interval: float = 15.0,
+) -> AsyncGenerator[str, None]:
+    """包装 Agent 事件流：在长耗时等待期间定时发送 SSE 心跳注释 `: ping\\n\\n`，防止代理/网关空闲断连。"""
+    sentinel = object()
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def _pump() -> None:
+        try:
+            async for evt in raw_gen:
+                await queue.put(evt)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await queue.put(exc)
+        finally:
+            await queue.put(sentinel)
+
+    pump_task = asyncio.create_task(_pump())
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=heartbeat_interval)
+            except asyncio.TimeoutError:
+                yield ": ping\n\n"
+                continue
+            if item is sentinel:
+                break
+            if isinstance(item, Exception):
+                raise item
+            yield _sse_pack(item)
+    finally:
+        if not pump_task.done():
+            pump_task.cancel()
+        try:
+            await pump_task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
 @app.post("/api/projects/{project_id}/chat")
 async def chat_stream(
     project_id: str,
@@ -2298,14 +2359,15 @@ async def chat_stream(
 
     async def event_gen() -> AsyncGenerator[str, None]:
         try:
-            async for evt in coding_agent.run_stream(
+            raw_stream = coding_agent.run_stream(
                 project_id=project_id,
                 user_message=body.message,
                 mode=body.mode,
                 llm_config=llm_config,
                 is_runtime_fix=False,
-            ):
-                yield _sse_pack(evt)
+            )
+            async for chunk in _sse_stream_with_heartbeat(raw_stream, heartbeat_interval=15.0):
+                yield chunk
         finally:
             if track_free_tokens:
                 after_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0)
@@ -2341,14 +2403,15 @@ async def fix_runtime_stream(
 
     async def event_gen() -> AsyncGenerator[str, None]:
         try:
-            async for evt in coding_agent.run_stream(
+            raw_stream = coding_agent.run_stream(
                 project_id=project_id,
                 user_message=body.error_message,
                 mode=body.mode,
                 llm_config=llm_config,
                 is_runtime_fix=True,
-            ):
-                yield _sse_pack(evt)
+            )
+            async for chunk in _sse_stream_with_heartbeat(raw_stream, heartbeat_interval=15.0):
+                yield chunk
         finally:
             if track_free_tokens:
                 after_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0)

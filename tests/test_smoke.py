@@ -925,12 +925,101 @@ def run_all_tests() -> None:
             assert sanitize_svg(build_fallback_cover_svg(title="三角洲行动·情报撤离")) is not None
             assert sanitize_svg(build_fallback_cover_svg(title="奥林匹斯联机五子棋")) is not None
             print("[PASS] 22. 内置双人联机五子棋、新窗口全服榜浮钮、静态资源强缓存、XFF 防伪造、断网续传恢复与智能封面主题识别通过")
+
+            # 23. 线上 P0 修复验收：正常落盘不触发中断兜底、总结轮平滑降级、失败分类落盘、大文件残缺覆盖保护与 SSE 心跳
+            # 23a) 正常完成：messages.json 必须保存正式回复，绝不能落入「意外中断」兜底
+            pid_p0_ok = client.post("/api/projects", json={"title": "正常落盘测试", "mode": "game"}).json()["meta"]["id"]
+            mock_p0_ok = MockClient(
+                [
+                    _tool_call_response([("p0_1", "write_file", {"content": SAMPLE_HTML_V1, "summary": "生成游戏"})]),
+                    _tool_call_response([("p0_2", "validate_html", {})]),
+                    _msg_response("正式完成的回复内容：祝你玩得开心！"),
+                ]
+            )
+            app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_p0_ok, usage_tracker=usage)
+            byok_h = {"X-LLM-Api-Key": "sk-test-p0-byok"}
+            r_p0_ok = client.post(f"/api/projects/{pid_p0_ok}/chat", json={"message": "做个小游戏", "mode": "game"}, headers=byok_h)
+            assert r_p0_ok.status_code == 200
+            evts_ok = _parse_sse(r_p0_ok.text)
+            assert any(e.get("type") == "done" for e in evts_ok)
+            msgs_ok = ws.get_messages(pid_p0_ok)
+            assert msgs_ok[-1]["role"] == "assistant"
+            assert "正式完成的回复内容" in msgs_ok[-1]["content"] and "意外中断" not in msgs_ok[-1]["content"]
+
+            # 23b) 收尾总结轮超时：代码已落盘且 validate_html 通过，必须平滑降级为正常 done（不报 error）
+            class _FlakySummaryClient:
+                def __init__(self, seq):
+                    self._seq = list(seq)
+                    self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+                async def _create(self, **kwargs):
+                    nxt = self._seq.pop(0)
+                    if isinstance(nxt, BaseException):
+                        raise nxt
+                    return nxt
+
+            pid_p0_deg = client.post("/api/projects", json={"title": "总结降级测试", "mode": "game"}).json()["meta"]["id"]
+            mock_p0_deg = _FlakySummaryClient(
+                [
+                    _tool_call_response([("deg_1", "write_file", {"content": SAMPLE_HTML_V1, "summary": "写入游戏"})]),
+                    _tool_call_response([("deg_2", "validate_html", {})]),
+                    TimeoutError("summary turn timed out"),
+                ]
+            )
+            app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_p0_deg, usage_tracker=usage)
+            r_p0_deg = client.post(f"/api/projects/{pid_p0_deg}/chat", json={"message": "做个贪吃蛇", "mode": "game"}, headers=byok_h)
+            assert r_p0_deg.status_code == 200
+            evts_deg = _parse_sse(r_p0_deg.text)
+            assert not any(e.get("type") == "error" for e in evts_deg), f"should not emit error: {evts_deg}"
+            assert any(e.get("type") == "done" for e in evts_deg)
+            msgs_deg = ws.get_messages(pid_p0_deg)
+            assert msgs_deg[-1]["role"] == "assistant" and "v1" in msgs_deg[-1]["content"] and "意外中断" not in msgs_deg[-1]["content"]
+
+            # 23c) 写入前超时失败：SSE 返回带 code 的 error 且 messages.json 必须持久化错误分类记录（不能空白）
+            pid_p0_err = client.post("/api/projects", json={"title": "异常落盘测试", "mode": "game"}).json()["meta"]["id"]
+            mock_p0_err = _FlakySummaryClient([TimeoutError("upstream timed out"), TimeoutError("upstream timed out")])
+            app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_p0_err, usage_tracker=usage)
+            r_p0_err = client.post(f"/api/projects/{pid_p0_err}/chat", json={"message": "继续优化", "mode": "game"}, headers=byok_h)
+            assert r_p0_err.status_code == 200
+            evts_err = _parse_sse(r_p0_err.text)
+            err_evts = [e for e in evts_err if e.get("type") == "error"]
+            assert err_evts and err_evts[0].get("code") == "timeout"
+            msgs_err = ws.get_messages(pid_p0_err)
+            assert msgs_err[-1]["role"] == "assistant" and "[timeout]" in msgs_err[-1]["content"]
+
+            # 23d) 大文件残缺输出覆盖保护：已有可用代码时，write_file 写入截断 HTML 必须被拒绝且原文件完好
+            pid_p0_prot = ws.create_project(title="保护原版测试", mode="game")["id"]
+            ws.write_code(pid_p0_prot, SAMPLE_HTML_V1, summary="v1可用")
+            res_prot, ev_prot = app_main.coding_agent._execute_tool(
+                pid_p0_prot, "write_file", {"content": "<!DOCTYPE html><html><body><div>truncated", "summary": "残缺覆写"}
+            )
+            assert res_prot["ok"] is False and ev_prot is None and "拒绝覆盖" in res_prot["error"]
+            assert "Hello Game" in ws.read_code(pid_p0_prot, with_line_numbers=False)
+
+            # 23e) SSE 心跳保活：长耗时等待期间定时发出 `: ping\n\n` 且不丢业务事件
+            import asyncio as _asyncio
+
+            async def _test_hb():
+                async def _slow_gen():
+                    yield {"type": "status", "message": "start"}
+                    await _asyncio.sleep(0.08)
+                    yield {"type": "done", "reply": "ok"}
+
+                chunks = []
+                async for c in app_main._sse_stream_with_heartbeat(_slow_gen(), heartbeat_interval=0.03):
+                    chunks.append(c)
+                return chunks
+
+            hb_chunks = _asyncio.run(_test_hb())
+            assert ": ping\n\n" in hb_chunks
+            assert any('"type": "done"' in c for c in hb_chunks)
+            print("[PASS] 23. 正常落盘防误触发兜底、总结轮平滑降级、异常分类落盘、残缺覆盖保护与 SSE 心跳通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
             app_main.app_storage_mgr = orig_app_storage
 
-        print("\n全部 22 项冒烟验收测试通过！")
+        print("\n全部 23 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent

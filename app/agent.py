@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any, AsyncGenerator
 
+import httpx
 from openai import AsyncOpenAI
 
 from app.prompts import (
@@ -16,10 +18,36 @@ from app.prompts import (
 from app.usage import UsageTracker
 from app.workspace import WorkspaceManager, clean_prompt_title
 
+logger = logging.getLogger("delphi.agent")
+
 MAX_REACT_STEPS = 8
 HISTORY_WINDOW = 10
 COMPACT_BATCH_SIZE = 4
 MICRO_COMPACT_CHAR_THRESHOLD = 1600
+_LLM_RETRY_ATTEMPTS = 2
+
+
+def _classify_agent_error(exc: BaseException) -> tuple[str, str]:
+    """将底层异常归一化为脱敏错误码与用户可读中文说明（不泄露密钥或内网地址）。"""
+    if isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
+        return "client_disconnect", "浏览器或代理连接提前断开"
+    name = type(exc).__name__.lower()
+    msg = str(exc or "").lower()
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)) or "timeout" in name or "timed out" in msg:
+        return "timeout", "模型响应超时"
+    if status_code == 429 or "ratelimit" in name or "rate limit" in msg or "too many requests" in msg or "429" in msg:
+        return "rate_limit", "模型接口触发限流"
+    if (
+        isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError))
+        or "apiconnection" in name
+        or "incomplete chunked" in msg
+        or "peer closed" in msg
+        or "connection reset" in msg
+        or "server disconnected" in msg
+    ):
+        return "stream_drop", "模型流式连接中途断开"
+    return "llm_error", "模型调用异常"
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -343,10 +371,11 @@ class CodingAgent:
     def _create_client(self, llm_config: dict[str, str]) -> Any:
         if self._client_factory is not None:
             return self._client_factory(llm_config)
+        # 采用分段读超时（单块 90s）而非整请求总超时，避免 50KB+ 大文件持续流式输出被误杀
         return AsyncOpenAI(
             api_key=llm_config["api_key"],
             base_url=llm_config["base_url"],
-            timeout=120.0,
+            timeout=httpx.Timeout(connect=15.0, read=90.0, write=30.0, pool=15.0),
         )
 
     async def _maybe_compact_history(
@@ -507,6 +536,19 @@ class CodingAgent:
         if name == "write_file":
             html = args.get("content", "")
             summary = args.get("summary") or "生成/更新 index.html"
+            # 大文件覆盖保护：若工作区已有可用代码，写入前先做静态完整性校验，避免截断/残缺输出覆盖上一版可用代码
+            if self.workspace_mgr.has_code(project_id):
+                pre_val = self.workspace_mgr.validate_html(html)
+                if not pre_val.get("ok"):
+                    reasons = "；".join(pre_val.get("errors", [])[:2]) or "HTML 结构不完整"
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"拒绝覆盖上一版可用代码：新写入的 HTML 未通过静态完整性校验（{reasons}）。"
+                            "原有可用版本已完整保留！若是在修改已有大文件，请改用 patch_file(edits=[...]) 局部替换。"
+                        ),
+                        "summary": f"检测到输出不完整，已保护原版本（{reasons}）",
+                    }, None
             try:
                 res = self.workspace_mgr.write_code(project_id, html, summary=summary)
             except Exception as exc:
@@ -611,6 +653,10 @@ class CodingAgent:
         final_reply = ""
         saved_assistant = False
         code_written_version = 0
+        last_validate_ok = False
+        step_idx = 0
+        terminal_error_code = ""
+        terminal_error_zh = ""
         client = self._create_client(llm_config)
 
         try:
@@ -624,109 +670,152 @@ class CodingAgent:
                 reasoning = ""
                 tool_calls_list: list[Any] = []
                 raw_response_for_usage: Any = None
+                step_llm_error: Exception | None = None
 
-                # 真实接口优先使用 stream=True，模型刚输出工具名就立刻通知前端切换动效（转述/解读/验证神谕）
-                if self._client_factory is None:
-                    stream_ok = False
+                for attempt in range(1, _LLM_RETRY_ATTEMPTS + 1):
+                    msg_content = ""
+                    reasoning = ""
+                    tool_calls_list = []
+                    raw_response_for_usage = None
+                    step_llm_error = None
                     try:
-                        try:
-                            stream = await client.chat.completions.create(
+                        # 真实接口优先使用 stream=True，模型刚输出工具名就立刻通知前端切换动效（转述/解读/验证神谕）
+                        # 若第 2 次重试仍处于流式失败，则自动回退非流式以最大化成功率
+                        use_stream = self._client_factory is None and attempt == 1
+                        if use_stream:
+                            try:
+                                stream = await client.chat.completions.create(
+                                    model=llm_config["model"],
+                                    messages=messages,
+                                    tools=TOOLS,
+                                    tool_choice="auto",
+                                    temperature=0.3,
+                                    stream=True,
+                                    stream_options={"include_usage": True},
+                                )
+                            except Exception:
+                                stream = await client.chat.completions.create(
+                                    model=llm_config["model"],
+                                    messages=messages,
+                                    tools=TOOLS,
+                                    tool_choice="auto",
+                                    temperature=0.3,
+                                    stream=True,
+                                )
+
+                            content_parts: list[str] = []
+                            reasoning_parts: list[str] = []
+                            tc_map: dict[int, dict[str, str]] = {}
+                            announced_tools: set[int] = set()
+                            usage_chunk: Any = None
+
+                            async for chunk in stream:
+                                if getattr(chunk, "usage", None) is not None:
+                                    usage_chunk = chunk
+                                choices = getattr(chunk, "choices", None) or []
+                                if not choices:
+                                    continue
+                                delta = getattr(choices[0], "delta", None)
+                                if delta is None:
+                                    continue
+
+                                d_reason = _get_message_reasoning(delta)
+                                if d_reason:
+                                    reasoning_parts.append(d_reason)
+
+                                d_content = getattr(delta, "content", None)
+                                if d_content:
+                                    content_parts.append(d_content)
+
+                                d_tcs = getattr(delta, "tool_calls", None) or []
+                                for dtc in d_tcs:
+                                    idx = int(getattr(dtc, "index", 0) or 0)
+                                    slot = tc_map.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                                    if getattr(dtc, "id", None):
+                                        slot["id"] = dtc.id
+                                    fn = getattr(dtc, "function", None)
+                                    if fn is not None:
+                                        if getattr(fn, "name", None):
+                                            slot["name"] += fn.name
+                                        if getattr(fn, "arguments", None):
+                                            slot["arguments"] += fn.arguments
+                                    if slot["name"] in {"read_file", "write_file", "patch_file", "validate_html"} and idx not in announced_tools:
+                                        announced_tools.add(idx)
+                                        yield {"type": "activity", "tool": slot["name"]}
+
+                            msg_content = "".join(content_parts)
+                            reasoning = "".join(reasoning_parts).strip()
+                            raw_response_for_usage = usage_chunk
+                            for idx in sorted(tc_map.keys()):
+                                item = tc_map[idx]
+                                tool_calls_list.append(
+                                    type(
+                                        "_StreamTC",
+                                        (),
+                                        {
+                                            "id": item["id"] or f"call_{step_idx}_{idx}",
+                                            "function": type(
+                                                "_StreamFn",
+                                                (),
+                                                {"name": item["name"], "arguments": item["arguments"]},
+                                            )(),
+                                        },
+                                    )()
+                                )
+
+                        if not (use_stream and (msg_content or reasoning or tool_calls_list)):
+                            response = await client.chat.completions.create(
                                 model=llm_config["model"],
                                 messages=messages,
                                 tools=TOOLS,
                                 tool_choice="auto",
                                 temperature=0.3,
-                                stream=True,
-                                stream_options={"include_usage": True},
                             )
-                        except Exception:
-                            stream = await client.chat.completions.create(
-                                model=llm_config["model"],
-                                messages=messages,
-                                tools=TOOLS,
-                                tool_choice="auto",
-                                temperature=0.3,
-                                stream=True,
-                            )
+                            choice = response.choices[0]
+                            msg = choice.message
+                            raw_response_for_usage = response
+                            reasoning = _get_message_reasoning(msg)
+                            tool_calls_list = list(getattr(msg, "tool_calls", None) or [])
+                            msg_content = msg.content or ""
+                        break
+                    except Exception as exc:
+                        step_llm_error = exc
+                        err_code, _ = _classify_agent_error(exc)
+                        logger.warning(
+                            "agent_llm_attempt_failed project=%s step=%s attempt=%s/%s code=%s written_v=%s validated=%s err=%s",
+                            project_id,
+                            step_idx,
+                            attempt,
+                            _LLM_RETRY_ATTEMPTS,
+                            err_code,
+                            code_written_version,
+                            last_validate_ok,
+                            type(exc).__name__,
+                        )
+                        # 代码已落盘且已通过 validate_html 后的收尾总结轮无需硬卡重试，直接平滑降级
+                        if code_written_version > 0 and last_validate_ok:
+                            break
+                        if attempt < _LLM_RETRY_ATTEMPTS and err_code in {"timeout", "stream_drop", "rate_limit"}:
+                            await asyncio.sleep(1.2 * attempt)
+                            continue
+                        break
 
-                        content_parts: list[str] = []
-                        reasoning_parts: list[str] = []
-                        tc_map: dict[int, dict[str, str]] = {}
-                        announced_tools: set[int] = set()
-                        usage_chunk: Any = None
-
-                        async for chunk in stream:
-                            stream_ok = True
-                            if getattr(chunk, "usage", None) is not None:
-                                usage_chunk = chunk
-                            choices = getattr(chunk, "choices", None) or []
-                            if not choices:
-                                continue
-                            delta = getattr(choices[0], "delta", None)
-                            if delta is None:
-                                continue
-
-                            d_reason = _get_message_reasoning(delta)
-                            if d_reason:
-                                reasoning_parts.append(d_reason)
-
-                            d_content = getattr(delta, "content", None)
-                            if d_content:
-                                content_parts.append(d_content)
-
-                            d_tcs = getattr(delta, "tool_calls", None) or []
-                            for dtc in d_tcs:
-                                idx = int(getattr(dtc, "index", 0) or 0)
-                                slot = tc_map.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                                if getattr(dtc, "id", None):
-                                    slot["id"] = dtc.id
-                                fn = getattr(dtc, "function", None)
-                                if fn is not None:
-                                    if getattr(fn, "name", None):
-                                        slot["name"] += fn.name
-                                    if getattr(fn, "arguments", None):
-                                        slot["arguments"] += fn.arguments
-                                if slot["name"] in {"read_file", "write_file", "patch_file", "validate_html"} and idx not in announced_tools:
-                                    announced_tools.add(idx)
-                                    yield {"type": "activity", "tool": slot["name"]}
-
-                        msg_content = "".join(content_parts)
-                        reasoning = "".join(reasoning_parts).strip()
-                        raw_response_for_usage = usage_chunk
-                        for idx in sorted(tc_map.keys()):
-                            item = tc_map[idx]
-                            tool_calls_list.append(
-                                type(
-                                    "_StreamTC",
-                                    (),
-                                    {
-                                        "id": item["id"] or f"call_{step_idx}_{idx}",
-                                        "function": type(
-                                            "_StreamFn",
-                                            (),
-                                            {"name": item["name"], "arguments": item["arguments"]},
-                                        )(),
-                                    },
-                                )()
-                            )
-                    except Exception:
-                        if stream_ok:
-                            raise
-
-                if not (self._client_factory is None and (msg_content or reasoning or tool_calls_list)):
-                    response = await client.chat.completions.create(
-                        model=llm_config["model"],
-                        messages=messages,
-                        tools=TOOLS,
-                        tool_choice="auto",
-                        temperature=0.3,
-                    )
-                    choice = response.choices[0]
-                    msg = choice.message
-                    raw_response_for_usage = response
-                    reasoning = _get_message_reasoning(msg)
-                    tool_calls_list = list(getattr(msg, "tool_calls", None) or [])
-                    msg_content = msg.content or ""
+                if step_llm_error is not None:
+                    err_code, _ = _classify_agent_error(step_llm_error)
+                    if code_written_version > 0 and (last_validate_ok or any_tool_called):
+                        logger.warning(
+                            "agent_summary_degraded project=%s step=%s code=%s version=%s validated=%s",
+                            project_id,
+                            step_idx,
+                            err_code,
+                            code_written_version,
+                            last_validate_ok,
+                        )
+                        val_note = "并通过静态校验" if last_validate_ok else ""
+                        final_reply = f"已完成修改并保存为 v{code_written_version}{val_note}，你可以在右侧预览区直接体验；如需继续调整，随时告诉我。"
+                        yield {"type": "assistant_delta", "content": final_reply}
+                        break
+                    raise step_llm_error
 
                 out_preview = msg_content + "".join(
                     (tc.function.arguments or "") for tc in tool_calls_list
@@ -816,6 +905,11 @@ class CodingAgent:
                         ok = bool(tool_result.get("ok", False))
                         summary = tool_result.get("summary", "执行完成" if ok else "执行失败")
 
+                        if t_name == "validate_html":
+                            last_validate_ok = ok
+                        elif code_event is not None:
+                            last_validate_ok = False
+
                         yield {
                             "type": "tool_result",
                             "name": t_name,
@@ -857,6 +951,7 @@ class CodingAgent:
                     if extracted_html:
                         res = self.workspace_mgr.write_code(project_id, extracted_html, summary="生成初始版本")
                         val = self.workspace_mgr.validate_html(extracted_html)
+                        last_validate_ok = bool(val.get("ok"))
                         yield {
                             "type": "tool_call",
                             "name": "write_file",
@@ -902,34 +997,63 @@ class CodingAgent:
                 final_reply = "已达到单轮最大工具执行步数（8 步），当前版本已保存，你可以查看预览后继续提修改需求。"
                 yield {"type": "assistant_delta", "content": final_reply}
 
+            # 关键：正常完成时必须在离开 try 块前落盘并标记 saved_assistant=True，
+            # 否则 finally 会在正常退出时误判为“收尾阶段意外中断”并覆盖正式回复！
+            current_meta = self.workspace_mgr.get_meta(project_id)
+            if not saved_assistant:
+                self.workspace_mgr.append_message(project_id, "assistant", final_reply, steps=steps_log)
+                saved_assistant = True
+            yield {
+                "type": "done",
+                "reply": final_reply,
+                "version": current_meta.get("current_version", 0),
+                "title": current_meta.get("title", "未命名项目"),
+            }
+
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            terminal_error_code, terminal_error_zh = _classify_agent_error(exc)
+            logger.warning(
+                "agent_stream_cancelled project=%s step=%s code=%s written_v=%s validated=%s",
+                project_id,
+                step_idx,
+                terminal_error_code,
+                code_written_version,
+                last_validate_ok,
+            )
+            raise
         except Exception as exc:
-            error_msg = f"调用大模型或执行工具时出错：{exc}"
-            yield {"type": "error", "message": error_msg}
+            terminal_error_code, terminal_error_zh = _classify_agent_error(exc)
+            logger.exception(
+                "agent_stream_error project=%s step=%s code=%s written_v=%s validated=%s",
+                project_id,
+                step_idx,
+                terminal_error_code,
+                code_written_version,
+                last_validate_ok,
+            )
+            error_msg = f"{terminal_error_zh}（{terminal_error_code}）：{exc}"
+            yield {"type": "error", "code": terminal_error_code, "message": error_msg}
             return
         finally:
-            # 兜底持久化：即使浏览器断网/刷新/总结轮异常中断，只要本轮已成功生成作品代码，
-            # 仍把皮提亚的操作轨迹与完成说明落盘，避免重新打开项目时右侧有成品、左侧对话却空白！
-            if not saved_assistant and code_written_version > 0:
-                fallback_msg = (
-                    f"已为你生成并保存作品（v{code_written_version}），可在右侧直接体验。"
-                    "（上次连接在收尾阶段意外中断，如有需要可直接继续提出修改意见。）"
-                )
+            # 仅在异常/连接断开导致正常落盘未执行时触发兜底持久化，保证任何失败均可追溯且不留空白记录
+            if not saved_assistant:
+                reason_code = terminal_error_code or "client_disconnect"
+                reason_zh = terminal_error_zh or "连接意外中断"
+                if code_written_version > 0:
+                    fallback_msg = (
+                        f"已为你生成并保存作品（v{code_written_version}），可在右侧直接体验。"
+                        f"（收尾阶段发生异常：{reason_zh} [{reason_code}]，如有需要可直接继续提出修改意见。）"
+                    )
+                else:
+                    fallback_msg = (
+                        f"本次处理未能完成（{reason_zh} [{reason_code}]）。"
+                        "你可以直接点击「重新发送原需求」或补充精简后的修改要求继续。"
+                    )
                 try:
                     self.workspace_mgr.append_message(project_id, "assistant", fallback_msg, steps=steps_log)
                     saved_assistant = True
                 except Exception:
-                    pass
-
-        current_meta = self.workspace_mgr.get_meta(project_id)
-        if not saved_assistant:
-            self.workspace_mgr.append_message(project_id, "assistant", final_reply, steps=steps_log)
-            saved_assistant = True
-        yield {
-            "type": "done",
-            "reply": final_reply,
-            "version": current_meta.get("current_version", 0),
-            "title": current_meta.get("title", "未命名项目"),
-        }
+                    logger.exception("agent_fallback_persist_failed project=%s code=%s", project_id, reason_code)
 
     async def polish_prompt(
         self,

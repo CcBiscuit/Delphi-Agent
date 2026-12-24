@@ -7965,6 +7965,7 @@
       let codeUpdated = false;
       let streamDone = false;
       let streamFailed = false;
+      let gotErrorEvent = false;
       try {
         const resp = await fetch(url, {
           method: "POST",
@@ -8062,9 +8063,18 @@
               activityEl.classList.add("hidden");
               replyEl.innerHTML = renderMarkdownSafe(evt.content || "");
             } else if (evt.type === "error") {
+              gotErrorEvent = true;
               if (activityResetTimer) { clearTimeout(activityResetTimer); activityResetTimer = null; }
               activityEl.classList.add("hidden");
-              replyEl.innerHTML = `<span style="color:var(--cinnabar);">${escapeHtml(evt.message)}</span>`;
+              if (payload && payload.message && !url.endsWith("/fix-runtime")) {
+                lastInterruptedPrompt = { projectId: currentProjectId, message: payload.message, mode: payload.mode || currentMode };
+              }
+              replyEl.innerHTML = `
+                <div class="space-y-2">
+                  <div style="color:var(--cinnabar);">${escapeHtml(evt.message)}</div>
+                  ${lastInterruptedPrompt ? `<button type="button" onclick="retryLastInterruptedPrompt()" class="px-3 py-1 text-xs font-medium rounded-lg border transition hover:opacity-85" style="background:var(--canvas-bg); border-color:var(--hairline-strong); color:var(--terracotta);">重新发送原需求</button>` : ""}
+                </div>
+              `;
               statusEl.textContent = "出错了";
             } else if (evt.type === "done") {
               streamDone = true;
@@ -8136,7 +8146,7 @@
                 }
                 activeFileContent = activeFilePath === "index.html" ? currentCode : activeFileContent;
                 currentMessagesList = data.messages || currentMessagesList;
-                if (streamFailed && newVer > prevVer) {
+                if ((streamFailed || !streamDone) && newVer > prevVer) {
                   lastInterruptedPrompt = null;
                   renderMessages(currentMessagesList);
                 }
@@ -8144,6 +8154,26 @@
                 refreshProjectFiles();
                 refreshPreview();
                 await loadProjects();
+              } else if (!streamDone && !streamFailed && !gotErrorEvent) {
+                // 代理静默提前 EOF 断流（既无 done 也无 error）：向用户展示可一键重发提示并同步服务端记录
+                activityEl.classList.add("hidden");
+                statusEl.textContent = "";
+                if (payload && payload.message && !url.endsWith("/fix-runtime")) {
+                  lastInterruptedPrompt = { projectId: currentProjectId, message: payload.message, mode: payload.mode || currentMode };
+                }
+                const serverMsgs = data.messages || [];
+                const lastSrv = serverMsgs[serverMsgs.length - 1];
+                if (lastSrv && lastSrv.role === "assistant" && serverMsgs.length > currentMessagesList.length) {
+                  currentMessagesList = serverMsgs;
+                  renderMessages(currentMessagesList);
+                } else {
+                  replyEl.innerHTML = `
+                    <div class="space-y-2">
+                      <div style="color:var(--cinnabar);">连接在响应完成前被提前关闭，请重试。</div>
+                      ${lastInterruptedPrompt ? `<button type="button" onclick="retryLastInterruptedPrompt()" class="px-3 py-1 text-xs font-medium rounded-lg border transition hover:opacity-85" style="background:var(--canvas-bg); border-color:var(--hairline-strong); color:var(--terracotta);">重新发送原需求</button>` : ""}
+                    </div>
+                  `;
+                }
               }
             }
           } catch {}

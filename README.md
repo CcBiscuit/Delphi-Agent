@@ -91,7 +91,7 @@ coding-agent-mvp/
 │   ├── index.html          # 响应式单页前端（PC + 移动端、浅/深双主题、互动新手引导）
 │   └── assets/             # 自托管 woff2 字体栈、Pythia 头像与压缩后的预置作品封面
 ├── tests/
-│   ├── test_smoke.py       # 22 项全链路自动化冒烟测试（离线 Mock，约 12 秒完成）
+│   ├── test_smoke.py       # 23 项全链路自动化冒烟测试（离线 Mock，约 15 秒完成）
 │   ├── security_probe.py   # 37 项 OWASP & AI Agent 安全红队自动化探测（0 漏洞）
 │   └── agent_benchmark.py  # 真实模型效率、延迟、语法与需求覆盖率基准测试脚本
 ├── Dockerfile              # 生产镜像（Python 3.11-slim + CST-8 时区 + 健康检查）
@@ -131,7 +131,7 @@ docker compose --profile https up -d --build
 ## 五、自动化验收、安全与基准测试
 
 ```powershell
-# 1. 22 项全链路功能冒烟验收（离线 Mock，无需真实 API Key）
+# 1. 23 项全链路功能冒烟验收（离线 Mock，无需真实 API Key）
 .\.venv\Scripts\python.exe tests/test_smoke.py
 
 # 2. 37 项 OWASP & AI Agent 红队安全探测（路径穿越、SSRF、SVG XSS、越权、配额伪造等）
