@@ -8,6 +8,7 @@ import time
 from typing import Any, AsyncGenerator
 
 import httpx
+import openai
 from openai import AsyncOpenAI
 
 from app.prompts import (
@@ -620,11 +621,17 @@ class CodingAgent:
     def _create_client(self, llm_config: dict[str, str]) -> Any:
         if self._client_factory is not None:
             return self._client_factory(llm_config)
-        # 采用分段读超时（单块 90s）而非整请求总超时，避免 50KB+ 大文件持续流式输出被误杀
+        # 采用分段读超时（单块 90s）而非整请求总超时，避免 50KB+ 大文件持续流式输出被误杀；
+        # 优先使用 openai.Timeout（兼容 openai 1.x 的 httpx 与 openai 3.x 的 httpx2），避免跨库类型冲突
+        timeout_cls = getattr(openai, "Timeout", None) or httpx.Timeout
+        try:
+            timeout_cfg: Any = timeout_cls(90.0, connect=15.0, read=90.0, write=30.0, pool=15.0)
+        except Exception:
+            timeout_cfg = 90.0
         return AsyncOpenAI(
             api_key=llm_config["api_key"],
             base_url=llm_config["base_url"],
-            timeout=httpx.Timeout(connect=15.0, read=90.0, write=30.0, pool=15.0),
+            timeout=timeout_cfg,
         )
 
     async def _maybe_compact_history(

@@ -1375,7 +1375,14 @@ def run_all_tests() -> None:
             assert any(e.get("type") == "done" and "修正仁德回血上限" in e.get("reply", "") for e in gw_evts)
             assert seen_assistant_contents and all(c == "" for c in seen_assistant_contents), seen_assistant_contents
             assert "liubei.hp < 4" in ws.read_code(pid_big, with_line_numbers=False)
-            print("[PASS] 26. 大文件自动大纲过滤噪音、search_code 级联引用检索、行切片读取与网关 content=\"\" 兼容验证通过")
+
+            # 26d) 真实 AsyncOpenAI 客户端构造回归测试（防止 openai.Timeout / httpx2 与 httpx.Timeout 类型冲突）
+            real_client_agent = CodingAgent(ws, client_factory=None, usage_tracker=usage)
+            real_client = real_client_agent._create_client(
+                {"api_key": "sk-smoke-dummy", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat"}
+            )
+            assert real_client is not None and getattr(real_client, "timeout", None) is not None
+            print("[PASS] 26. 大文件自动大纲过滤噪音、search_code 级联引用检索、行切片读取与真实 AsyncOpenAI 客户端兼容验证通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
