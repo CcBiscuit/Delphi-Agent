@@ -107,9 +107,15 @@ def _msg_response(content: str) -> SimpleNamespace:
 def _parse_sse(raw_text: str) -> list[dict]:
     events: list[dict] = []
     for block in raw_text.split("\n\n"):
-        line = block.strip()
-        if line.startswith("data:"):
-            events.append(json.loads(line[5:].strip()))
+        data_lines: list[str] = []
+        for raw_line in block.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if data_lines:
+            events.append(json.loads("\n".join(data_lines)))
     return events
 
 
@@ -329,8 +335,14 @@ def run_all_tests() -> None:
         r_pub = client.get(f"/published/{pid_fb}/")
         assert r_pub.status_code == 200
         assert "PREVIEW_RUNTIME_ERROR" not in r_pub.text
-        assert "console.log('fixed');" in r_pub.text
-        print("[PASS] 8. 预览注入监控脚本 & 发布版纯净快照隔离通过")
+        assert 'id="delphiSandboxFrame"' in r_pub.text and "allow-same-origin" not in r_pub.text
+        r_pub_embed = client.get(f"/published/{pid_fb}/?embed=1")
+        assert r_pub_embed.status_code == 200
+        assert "PREVIEW_RUNTIME_ERROR" not in r_pub_embed.text
+        assert "console.log('fixed');" in r_pub_embed.text
+        pub_csp = (r_pub_embed.headers.get("content-security-policy") or "").lower()
+        assert "sandbox" in pub_csp and "allow-same-origin" not in pub_csp and "connect-src 'none'" in pub_csp
+        print("[PASS] 8. 预览注入监控脚本 & 发布版外层强沙箱壳与严格 CSP 隔离通过")
 
         # 9. 项目目录树与单文件安全读取
         r_files = client.get(f"/api/projects/{pid_fb}/files")
@@ -794,7 +806,9 @@ def run_all_tests() -> None:
             assert r_seed_mf.status_code == 200
             assert r_seed_mf.json()["icons"][0]["src"].endswith("game-snake.jpg")
             r_seed_html = client.get("/market-play/seed-neon-snake/")
-            assert r_seed_html.status_code == 200 and "window.DelphiGame" in r_seed_html.text and "game-snake.jpg" in r_seed_html.text
+            assert r_seed_html.status_code == 200 and 'id="delphiSandboxFrame"' in r_seed_html.text and "game-snake.jpg" in r_seed_html.text and "allow-same-origin" not in r_seed_html.text
+            r_seed_embed = client.get("/market-play/seed-neon-snake/?embed=1")
+            assert r_seed_embed.status_code == 200 and "window.DelphiGame" in r_seed_embed.text
 
             custom_png = generate_pwa_icon_png(128, "#3B6E5C")
             b64_png = "data:image/png;base64," + base64.b64encode(custom_png).decode("ascii")
@@ -895,9 +909,11 @@ def run_all_tests() -> None:
             # 22. 内置双人联机五子棋、新窗口 SDK 身份一致/全服榜浮钮、静态强缓存与 XFF 防伪造
             r_gomoku_html = client.get("/market-play/seed-olympus-gomoku/")
             assert r_gomoku_html.status_code == 200
-            assert "window.DelphiGame.room.create" in r_gomoku_html.text
             assert "delphi_guest_id_v1" in r_gomoku_html.text
             assert "SHOW_LB_PILL = true" in r_gomoku_html.text
+            assert 'id="delphiSandboxFrame"' in r_gomoku_html.text and "allow-same-origin" not in r_gomoku_html.text
+            r_gomoku_embed = client.get("/market-play/seed-olympus-gomoku/?embed=1")
+            assert r_gomoku_embed.status_code == 200 and "window.DelphiGame.room.create" in r_gomoku_embed.text
             r_gomoku_cov = client.get("/assets/covers/game-gomoku.svg")
             assert r_gomoku_cov.status_code == 200 and "max-age=604800" in (r_gomoku_cov.headers.get("cache-control") or "")
             # 验证 _extract_client_ip 拒信非私网客户端伪造的 X-Forwarded-For，并信任反代注入的 X-Real-IP
@@ -1014,12 +1030,99 @@ def run_all_tests() -> None:
             assert ": ping\n\n" in hb_chunks
             assert any('"type": "done"' in c for c in hb_chunks)
             print("[PASS] 23. 正常落盘防误触发兜底、总结轮平滑降级、异常分类落盘、残缺覆盖保护与 SSE 心跳通过")
+
+            # 24. 后台任务化 SSE 断线重连、复杂任务多 Agent 协同路由、外层强沙箱壳与独立沙箱域配置验收
+            # 24a) 后台任务 + Last-Event-ID 断点回放 + 跨用户隔离
+            pid_bg = client.post("/api/projects", json={"title": "后台续传测试", "mode": "game"}, headers=alice_headers).json()["meta"]["id"]
+            mock_bg = MockClient(
+                [
+                    _tool_call_response([("bg_1", "write_file", {"content": SAMPLE_HTML_V1, "summary": "后台写入"})]),
+                    _tool_call_response([("bg_2", "validate_html", {})]),
+                    _msg_response("后台任务顺利完成！"),
+                ]
+            )
+            app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_bg, usage_tracker=usage)
+            r_bg = client.post(
+                f"/api/projects/{pid_bg}/chat",
+                json={"message": "做个简单接球游戏", "mode": "game"},
+                headers={**alice_headers, **byok_h},
+            )
+            assert r_bg.status_code == 200
+            bg_run_id = r_bg.headers.get("x-delphi-run-id")
+            assert bg_run_id and "id: 1\n" in r_bg.text
+            # 凭 Last-Event-ID 回放断点之后的全部事件（跳过 id=1 的 run_started，但仍包含 done）
+            r_replay = client.get(
+                f"/api/runs/{bg_run_id}/events",
+                headers={**alice_headers, "Last-Event-ID": "1"},
+            )
+            assert r_replay.status_code == 200
+            replay_evts = _parse_sse(r_replay.text)
+            assert not any(e.get("type") == "run_started" for e in replay_evts)
+            assert any(e.get("type") == "done" and "后台任务顺利完成" in e.get("reply", "") for e in replay_evts)
+            # 跨用户窃听拦截：Bob 无法订阅 Alice 的后台 run 或查询 active-run
+            assert client.get(f"/api/runs/{bg_run_id}/events", headers=bob_headers).status_code == 403
+            assert client.get(f"/api/projects/{pid_bg}/active-run", headers=bob_headers).status_code == 403
+            assert client.get(f"/api/projects/{pid_bg}/active-run", headers=alice_headers).status_code == 200
+
+            # 24b) 复杂度分级路由（simple 单 Agent vs complex Planner -> Coder -> Reviewer）
+            from app.agent import classify_task_complexity
+            assert classify_task_complexity("做个贪吃蛇小游戏") == "simple"
+            assert classify_task_complexity("把背景颜色改成深蓝色") == "simple"
+            assert classify_task_complexity("帮我做一个标准版三国杀卡牌对战游戏") == "complex"
+            assert classify_task_complexity("按标准版继续优化界面与出牌逻辑", existing_code="x" * 40_000) == "complex"
+
+            pid_cx = client.post("/api/projects", json={"title": "复杂多Agent测试", "mode": "game"}, headers=alice_headers).json()["meta"]["id"]
+            mock_cx = MockClient(
+                [
+                    # 1. Planner 输出结构化架构清单
+                    _msg_response("1. 状态机：准备/发牌/出牌/结算；2. 武将技能与手牌数据结构；3. PC+手机双端布局；4. 边界防空判。"),
+                    # 2. Coder 写入首版并校验
+                    _tool_call_response([("cx_1", "write_file", {"content": SAMPLE_HTML_V1, "summary": "三国杀首版"})]),
+                    _tool_call_response([("cx_2", "validate_html", {})]),
+                    _msg_response("已完成标准版三国杀初版实现。"),
+                    # 3. Reviewer 发现标题细节并用 patch_file 定点修补 + validate_html
+                    _tool_call_response([("rev_1", "patch_file", {"old_str": "Hello Game", "new_str": "标准版三国杀", "summary": "质检补齐标题"})]),
+                    _tool_call_response([("rev_2", "validate_html", {})]),
+                    _msg_response("质检已补齐页面标题并确认校验通过。"),
+                ]
+            )
+            app_main.coding_agent = CodingAgent(ws, client_factory=lambda cfg: mock_cx, usage_tracker=usage)
+            r_cx = client.post(
+                f"/api/projects/{pid_cx}/chat",
+                json={"message": "帮我做一个标准版三国杀卡牌对战游戏", "mode": "game"},
+                headers={**alice_headers, **byok_h},
+            )
+            assert r_cx.status_code == 200
+            cx_evts = _parse_sse(r_cx.text)
+            cx_roles = {e.get("role") for e in cx_evts if e.get("type") == "status" and e.get("role")}
+            assert {"planner", "coder", "reviewer"}.issubset(cx_roles), f"missing roles: {cx_roles}"
+            assert "标准版三国杀" in ws.read_code(pid_cx, with_line_numbers=False)
+            usage_actions = {r.get("action") for r in usage.get_summary().get("recent", [])}
+            assert {"plan", "chat", "review"}.issubset(usage_actions), f"missing usage actions: {usage_actions}"
+
+            # 24c) 独立沙箱域开关（SANDBOX_PUBLIC_BASE_URL）与预览/发布严格 CSP 核验
+            orig_sandbox_url = app_main.SANDBOX_PUBLIC_BASE_URL
+            try:
+                app_main.SANDBOX_PUBLIC_BASE_URL = "https://play.delphi-sandbox.fun"
+                r_dep_sb = client.post(f"/api/projects/{pid_cx}/deploy", json={}, headers=alice_headers)
+                assert r_dep_sb.status_code == 200
+                assert r_dep_sb.json()["public_url"] == f"https://play.delphi-sandbox.fun/published/{pid_cx}/"
+                assert client.get("/api/health").json().get("sandbox_base_url") == "https://play.delphi-sandbox.fun"
+            finally:
+                app_main.SANDBOX_PUBLIC_BASE_URL = orig_sandbox_url
+
+            cx_proj = client.get(f"/api/projects/{pid_cx}", headers=alice_headers).json()
+            r_prev_csp = client.get(f"/preview/{pid_cx}/", params={"pt": cx_proj.get("preview_token", "")})
+            assert r_prev_csp.status_code == 200
+            prev_csp = (r_prev_csp.headers.get("content-security-policy") or "").lower()
+            assert "sandbox" in prev_csp and "allow-same-origin" not in prev_csp and "form-action 'none'" in prev_csp and "base-uri 'none'" in prev_csp and "object-src 'none'" in prev_csp
+            print("[PASS] 24. 后台任务化 SSE 断线重连、复杂任务多 Agent 协同、外层强沙箱壳与独立沙箱域验证通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
             app_main.app_storage_mgr = orig_app_storage
 
-        print("\n全部 23 项冒烟验收测试通过！")
+        print("\n全部 24 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent

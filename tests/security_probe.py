@@ -325,6 +325,35 @@ def main() -> int:
         h = c.get("/api/health").json()
         info("A36", "信息泄露", "/api/health 暴露配置信息", json.dumps(h, ensure_ascii=False))
 
+        # ------------------------------------------------------------------ A13 独立作品强沙箱、后台任务越权与多用户云存档隔离
+        if item_id:
+            r_mp = c.get(f"/market-play/{item_id}/")
+            mp_no_shell = ('id="delphiSandboxFrame"' not in r_mp.text) or ("allow-same-origin" in r_mp.text)
+            r_mp_emb = c.get(f"/market-play/{item_id}/?embed=1")
+            emb_csp = (r_mp_emb.headers.get("content-security-policy") or "").lower()
+            emb_bad = (
+                "sandbox" not in emb_csp
+                or "allow-same-origin" in emb_csp
+                or "connect-src 'none'" not in emb_csp
+                or "form-action 'none'" not in emb_csp
+                or "base-uri 'none'" not in emb_csp
+                or "object-src 'none'" not in emb_csp
+            )
+            record(
+                "A38",
+                "同源隔离",
+                "独立打开市场作品页防同源窃取（外层沙箱壳无 allow-same-origin + 嵌入页强制 sandbox/CSP）",
+                mp_no_shell or emb_bad,
+                f"shell_ok={not mp_no_shell}, embed_csp={emb_csp[:120]}",
+                "high",
+            )
+        r_bob_ar = c.get(f"/api/projects/{pid_a}/active-run", headers=HB)
+        record("A39", "越权访问", "Bob 探测 Alice 私有项目的后台生成任务状态", r_bob_ar.status_code == 200, f"HTTP {r_bob_ar.status_code}", "high")
+        r_sa = c.put("/api/apps/market:probe-app/storage/secret_slot", json={"value": {"token": "ALICE_PRIVATE_DATA"}}, headers=HA)
+        r_sb = c.get("/api/apps/market:probe-app/storage/secret_slot", headers=HB)
+        leaked_storage = r_sb.status_code == 200 and "ALICE_PRIVATE_DATA" in r_sb.text
+        record("A40", "多用户隔离", "Bob 读取同一应用下 Alice 的云端存档数据", leaked_storage, f"put={r_sa.status_code}, bob_get={r_sb.status_code}", "high")
+
     finally:
         app_main.workspace_mgr, app_main.usage_tracker, app_main.market_mgr, app_main.auth_mgr, app_main.coding_agent = orig
         shutil.rmtree(tmp, ignore_errors=True)

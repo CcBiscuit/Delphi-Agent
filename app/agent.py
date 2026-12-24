@@ -11,7 +11,9 @@ from openai import AsyncOpenAI
 
 from app.prompts import (
     CONTEXT_COMPACT_SYSTEM_PROMPT,
+    PLANNER_SYSTEM_PROMPT,
     POLISH_SYSTEM_PROMPT,
+    REVIEWER_SYSTEM_PROMPT,
     build_runtime_fix_prompt,
     build_system_prompt,
 )
@@ -49,19 +51,82 @@ def _classify_agent_error(exc: BaseException) -> tuple[str, str]:
         return "stream_drop", "模型流式连接中途断开"
     return "llm_error", "模型调用异常"
 
+_COMPLEX_KEYWORDS = (
+    "三国杀",
+    "狼人杀",
+    "杀戮尖塔",
+    "肉鸽",
+    "roguelike",
+    "rpg",
+    "卡牌对战",
+    "回合制",
+    "标准版",
+    "武将",
+    "技能树",
+    "科技树",
+    "经营模拟",
+    "装备系统",
+    "背包系统",
+    "完整重构",
+    "多角色",
+    "多关卡",
+    "多模块",
+    "联机大厅",
+    "状态机",
+)
+
+
+def classify_task_complexity(
+    user_message: str,
+    existing_code: str = "",
+    *,
+    is_runtime_fix: bool = False,
+) -> str:
+    """
+    轻量复杂度判定路由器（零额外 LLM 开销）：
+    - simple：简单小游戏、轻量工具、常规局部修改与小文件修 Bug → 直走高效单 ReAct Agent；
+    - complex：复杂多系统/状态机需求或 36KB+ 大文件深度迭代 → 启用 Planner -> Coder -> Reviewer 三角色流水线。
+    """
+    if is_runtime_fix:
+        return "simple"
+    msg = (user_message or "").strip()
+    low = msg.lower()
+    if len(msg) <= 4:
+        return "simple"
+    # 1) 已有 36KB+ 或 850+ 行大文件的非极短迭代
+    if existing_code and (len(existing_code) >= 36_000 or existing_code.count("\n") >= 850) and len(msg) >= 8:
+        return "complex"
+    # 2) 明确命中多系统/复杂玩法关键词
+    if any(kw in low for kw in _COMPLEX_KEYWORDS):
+        return "complex"
+    # 3) 超长多条款详细需求规格（>= 160 字且含 3 个以上功能分句）
+    clauses = [c for c in re.split(r"[，。；;、\n]+", msg) if len(c.strip()) >= 6]
+    if len(msg) >= 160 and len(clauses) >= 4:
+        return "complex"
+    return "simple"
+
+
 TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "读取当前项目的 index.html 源码（带行号），用于理解现状或定位待修改/待修复的片段。",
+            "description": "读取当前项目的 index.html 源码（带行号），用于理解现状或定位待修改/待修复的片段。大文件可传 start_line / end_line 按行范围分片读取。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "with_line_numbers": {
                         "type": "boolean",
                         "description": "是否返回行号，默认为 true。",
-                    }
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "可选：起始行号（从 1 开始），用于 800 行以上大文件分段读取。",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "可选：结束行号（含），用于 800 行以上大文件分段读取。",
+                    },
                 },
                 "required": [],
             },
@@ -524,12 +589,30 @@ class CodingAgent:
             content = self.workspace_mgr.read_code(project_id, with_line_numbers=with_lines)
             if not content:
                 return {"ok": True, "exists": False, "content": "", "summary": "当前工作区尚未生成 index.html"}, None
-            line_count = len(content.splitlines())
-            res_read: dict[str, Any] = {"ok": True, "exists": True, "content": content, "summary": f"已读取 {line_count} 行代码"}
-            if line_count >= 700:
+            all_lines = content.splitlines()
+            total_lines = len(all_lines)
+            start_line = args.get("start_line")
+            end_line = args.get("end_line")
+            if isinstance(start_line, int) or isinstance(end_line, int):
+                s_idx = max(1, int(start_line or 1))
+                e_idx = min(total_lines, int(end_line or total_lines))
+                if e_idx < s_idx:
+                    e_idx = min(total_lines, s_idx + 200)
+                sliced = "\n".join(all_lines[s_idx - 1 : e_idx])
+                res_read: dict[str, Any] = {
+                    "ok": True,
+                    "exists": True,
+                    "content": sliced,
+                    "total_lines": total_lines,
+                    "range": f"{s_idx}-{e_idx}",
+                    "summary": f"已读取第 {s_idx}-{e_idx} 行（共 {total_lines} 行）",
+                }
+            else:
+                res_read = {"ok": True, "exists": True, "content": content, "total_lines": total_lines, "summary": f"已读取 {total_lines} 行代码"}
+            if total_lines >= 700:
                 res_read["hint"] = (
-                    f"当前文件已有 {line_count} 行，整文件 write_file 极易触发输出长度截断失败。"
-                    "请务必使用 patch_file(edits=[{old_str, new_str}, ...]) 做局部精确修改！"
+                    f"当前文件已有 {total_lines} 行，整文件 write_file 极易触发输出长度截断失败。"
+                    "请务必使用 patch_file(edits=[{old_str, new_str}, ...]) 做局部精确修改；如需分片查看可传 start_line/end_line。"
                 )
             return res_read, None
 
@@ -606,6 +689,167 @@ class CodingAgent:
 
         return {"ok": False, "error": f"未知工具: {name}", "summary": f"未知工具: {name}"}, None
 
+    async def _run_planner(
+        self,
+        *,
+        client: Any,
+        project_id: str,
+        user_message: str,
+        existing_code: str,
+        mode: str,
+        llm_config: dict[str, str],
+    ) -> str:
+        """复杂任务第 1 阶段：架构规划师（无写文件权限），输出紧凑模块与状态机清单。"""
+        code_info = (
+            f"已有代码规模：{len(existing_code)} 字节 / {existing_code.count(chr(10)) + 1} 行（请指导后续优先使用 patch_file 局部迭代）。"
+            if existing_code
+            else "工作区当前为空（全新创建）。"
+        )
+        plan_msgs = [
+            {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": f"模式：{mode}\n{code_info}\n用户需求：{user_message.strip()[:1200]}",
+            },
+        ]
+        try:
+            resp = await client.chat.completions.create(
+                model=llm_config["model"],
+                messages=plan_msgs,
+                temperature=0.25,
+                max_tokens=1000,
+            )
+            plan_text = (resp.choices[0].message.content or "").strip()[:1400]
+            self._record_usage(
+                project_id=project_id,
+                model=llm_config["model"],
+                action="plan",
+                response=resp,
+                messages=plan_msgs,
+                output_text=plan_text,
+            )
+            return plan_text
+        except Exception as exc:
+            logger.warning("agent_planner_skipped project=%s err=%s", project_id, type(exc).__name__)
+            return ""
+
+    async def _run_reviewer(
+        self,
+        *,
+        client: Any,
+        project_id: str,
+        plan_text: str,
+        llm_config: dict[str, str],
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """复杂任务第 3 阶段：质检与修复师（仅限 patch_file / validate_html，最多 2 步，失败不破坏已有成果）。"""
+        reviewer_tools = [t for t in TOOLS if t["function"]["name"] in {"patch_file", "validate_html"}]
+        code_now = self.workspace_mgr.read_code(project_id, with_line_numbers=False)
+        if not code_now.strip():
+            return
+        val_now = self.workspace_mgr.validate_html(code_now)
+        # 截断超长源码的头尾关键结构，控制质检 Token 成本
+        if len(code_now) > 28_000:
+            code_excerpt = (
+                code_now[:14_000]
+                + f"\n<!-- ... 中间省略 {len(code_now) - 28_000} 字符 ... -->\n"
+                + code_now[-14_000:]
+            )
+        else:
+            code_excerpt = code_now
+
+        review_msgs: list[dict[str, Any]] = [
+            {"role": "system", "content": REVIEWER_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"【架构规划清单】\n{plan_text or '无'}\n\n"
+                    f"【当前静态校验】ok={val_now.get('ok')} errors={val_now.get('errors')} warnings={val_now.get('warnings')}\n\n"
+                    f"【当前 index.html 源码】\n```html\n{code_excerpt}\n```\n\n"
+                    "请快速核对：若无硬伤请直接回复 PASS；若有明确漏项或 Bug，请仅用一次批量 patch_file(edits=[...]) 修复并 validate_html。"
+                ),
+            },
+        ]
+
+        for r_step in range(1, 3):
+            try:
+                resp = await client.chat.completions.create(
+                    model=llm_config["model"],
+                    messages=review_msgs,
+                    tools=reviewer_tools,
+                    tool_choice="auto",
+                    temperature=0.2,
+                )
+            except Exception as exc:
+                logger.warning("agent_reviewer_skipped project=%s r_step=%s err=%s", project_id, r_step, type(exc).__name__)
+                return
+
+            msg = resp.choices[0].message
+            r_content = (msg.content or "").strip()
+            r_tcs = list(getattr(msg, "tool_calls", None) or [])
+            out_preview = r_content + "".join((tc.function.arguments or "") for tc in r_tcs)
+            self._record_usage(
+                project_id=project_id,
+                model=llm_config["model"],
+                action="review",
+                response=resp,
+                messages=review_msgs,
+                output_text=out_preview,
+            )
+
+            if not r_tcs:
+                if r_content and r_content.upper() != "PASS" and _is_user_readable_thought(r_content):
+                    yield {"type": "_review_note", "content": r_content[:300]}
+                return
+
+            review_msgs.append(
+                {
+                    "role": "assistant",
+                    "content": r_content or None,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments or "{}",
+                            },
+                        }
+                        for tc in r_tcs
+                    ],
+                }
+            )
+            for tc in r_tcs:
+                t_name = tc.function.name
+                if t_name not in {"patch_file", "validate_html"}:
+                    tool_res: dict[str, Any] = {"ok": False, "error": "质检阶段仅允许使用 patch_file 与 validate_html", "summary": "已拦截越权工具"}
+                    code_ev = None
+                    args_prev = t_name
+                else:
+                    try:
+                        p_args = json.loads(tc.function.arguments or "{}")
+                        if not isinstance(p_args, dict):
+                            p_args = {}
+                    except json.JSONDecodeError:
+                        p_args = {}
+                    args_prev = _summarize_args(t_name, p_args)
+                    yield {"type": "tool_call", "name": t_name, "args_preview": f"[质检] {args_prev}"}
+                    tool_res, code_ev = self._execute_tool(project_id, t_name, p_args)
+                    yield {
+                        "type": "tool_result",
+                        "name": t_name,
+                        "ok": bool(tool_res.get("ok", False)),
+                        "summary": tool_res.get("summary", "质检执行完成"),
+                    }
+                    if code_ev is not None:
+                        yield code_ev
+                review_msgs.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(tool_res, ensure_ascii=False),
+                    }
+                )
+
     async def run_stream(
         self,
         project_id: str,
@@ -659,11 +903,50 @@ class CodingAgent:
         terminal_error_zh = ""
         client = self._create_client(llm_config)
 
+        existing_code_snapshot = self.workspace_mgr.read_code(project_id, with_line_numbers=False)
+        complexity = classify_task_complexity(
+            user_message,
+            existing_code=existing_code_snapshot,
+            is_runtime_fix=is_runtime_fix,
+        )
+        plan_text = ""
+
         try:
-            yield {
-                "type": "status",
-                "message": "正在分析报错并定位代码…" if is_runtime_fix else "正在理解需求并规划页面…",
-            }
+            if complexity == "complex":
+                yield {
+                    "type": "status",
+                    "role": "planner",
+                    "message": "复杂任务已启动多角色协同：架构规划师正在拆解模块与状态机…",
+                }
+                plan_text = await self._run_planner(
+                    client=client,
+                    project_id=project_id,
+                    user_message=user_message,
+                    existing_code=existing_code_snapshot,
+                    mode=mode,
+                    llm_config=llm_config,
+                )
+                if plan_text:
+                    # 将架构清单追加到最后一条 user 消息尾部，严禁改动 system 前缀以保护 Prompt KV Cache
+                    for i in range(len(messages) - 1, -1, -1):
+                        if messages[i].get("role") == "user":
+                            messages[i]["content"] = (
+                                f"{messages[i]['content']}\n\n"
+                                f"【架构规划师清单（请严格覆盖要点，大文件优先用 patch_file 局部迭代）】\n{plan_text}"
+                            )
+                            break
+                    yield {"type": "thinking", "content": f"【架构规划】\n{plan_text[:500]}"}
+                    steps_log.append({"type": "thinking", "content": f"【架构规划】\n{plan_text[:500]}"})
+                yield {
+                    "type": "status",
+                    "role": "coder",
+                    "message": "代码实现师正在按规划清单编写与完善代码…",
+                }
+            else:
+                yield {
+                    "type": "status",
+                    "message": "正在分析报错并定位代码…" if is_runtime_fix else "正在理解需求并规划页面…",
+                }
 
             for step_idx in range(1, MAX_REACT_STEPS + 1):
                 msg_content = ""
@@ -996,6 +1279,40 @@ class CodingAgent:
             else:
                 final_reply = "已达到单轮最大工具执行步数（8 步），当前版本已保存，你可以查看预览后继续提修改需求。"
                 yield {"type": "assistant_delta", "content": final_reply}
+
+            # 复杂任务第 3 阶段：质检修复师（仅在 complex 且本轮产出代码后介入，最多 2 步）
+            if complexity == "complex" and code_written_version > 0:
+                yield {
+                    "type": "status",
+                    "role": "reviewer",
+                    "message": "质检修复师正在核对架构清单与边界细节…",
+                }
+                review_notes: list[str] = []
+                async for rev_evt in self._run_reviewer(
+                    client=client,
+                    project_id=project_id,
+                    plan_text=plan_text,
+                    llm_config=llm_config,
+                ):
+                    if rev_evt.get("type") == "_review_note":
+                        review_notes.append(str(rev_evt.get("content") or ""))
+                        continue
+                    if rev_evt.get("type") == "code_updated":
+                        code_written_version = int(rev_evt.get("version") or code_written_version)
+                    elif rev_evt.get("type") == "tool_result":
+                        steps_log.append(
+                            {
+                                "type": "tool",
+                                "name": rev_evt.get("name", "patch_file"),
+                                "args_preview": "[质检修复]",
+                                "ok": bool(rev_evt.get("ok", True)),
+                                "summary": rev_evt.get("summary", ""),
+                            }
+                        )
+                    yield rev_evt
+                if review_notes:
+                    final_reply = f"{final_reply}\n\n**质检补充**：{review_notes[-1]}"
+                    yield {"type": "assistant_delta", "content": final_reply}
 
             # 关键：正常完成时必须在离开 try 块前落盘并标记 saved_assistant=True，
             # 否则 finally 会在正常退出时误判为“收尾阶段意外中断”并覆盖正式回复！

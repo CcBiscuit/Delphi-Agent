@@ -54,6 +54,8 @@ HOST = os.getenv("HOST", "0.0.0.0").strip()
 PORT = int(os.getenv("PORT", "8000"))
 # 可选：公网访问根地址（如 https://delphi.example.com），配置后发布链接优先使用该域名
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+# 可选：独立作品沙箱域名（如 https://play.delphi-sandbox.fun），配置后独立发布页与市场作品独立打开将指向该隔离域
+SANDBOX_PUBLIC_BASE_URL = os.getenv("SANDBOX_PUBLIC_BASE_URL", "").strip().rstrip("/")
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
 GITHUB_OWNER = os.getenv("GITHUB_OWNER", "").strip()

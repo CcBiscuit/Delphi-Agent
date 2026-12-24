@@ -33,6 +33,7 @@ from app.config import (
     PORT,
     PREVIEW_SIGNING_SECRET,
     PUBLIC_BASE_URL,
+    SANDBOX_PUBLIC_BASE_URL,
     WEB_DIR,
     is_admin_email,
     is_github_deploy_configured,
@@ -62,6 +63,8 @@ from app.pwa import (
     inject_pwa_shell,
     make_square_svg_icon,
 )
+from app.run_manager import BackgroundRunManager
+from app.sandbox_shell import SHELL_CSP, USER_HTML_SANDBOX_CSP, build_standalone_sandbox_shell
 from app.usage import DailyFreeQuotaManager, UsageTracker
 from app.workspace import WorkspaceError, WorkspaceManager
 
@@ -138,6 +141,13 @@ def _resolve_public_base_url(request: Request) -> tuple[str, bool]:
         rest = fallback.split("://", 1)[1]
         fallback = f"{fwd_proto}://{rest}".rstrip("/")
     return fallback, is_safe_public_url(fallback)
+
+
+def _resolve_sandbox_base_url(request: Request) -> tuple[str, bool]:
+    """解析作品独立打开/发布链接根地址（配置 SANDBOX_PUBLIC_BASE_URL 时自动走独立隔离域，否则回退主站并由外层沙箱壳兜底）。"""
+    if SANDBOX_PUBLIC_BASE_URL:
+        return SANDBOX_PUBLIC_BASE_URL, is_safe_public_url(SANDBOX_PUBLIC_BASE_URL)
+    return _resolve_public_base_url(request)
 
 
 _TRUSTED_PROXY_NETS = (
@@ -250,6 +260,7 @@ icarus_mgr = IcarusLeaderboardManager()
 game_lb_mgr = GameLeaderboardManager()
 game_room_mgr = GameRoomManager()
 app_storage_mgr = AppCloudStorageManager()
+run_manager = BackgroundRunManager()
 coding_agent = CodingAgent(workspace_mgr, usage_tracker=usage_tracker)
 
 # 可在运行期或测试中读取/调整的每日免费体验限额
@@ -1056,6 +1067,7 @@ def health_check(
         "llm_configured": bool(DEFAULT_LLM_API_KEY),
         "github_deploy_configured": is_github_deploy_configured(),
         "default_model": DEFAULT_LLM_MODEL,
+        "sandbox_base_url": SANDBOX_PUBLIC_BASE_URL,
         "free_quota": quota_status,
     }
 
@@ -1803,7 +1815,7 @@ def remix_market_item(
 
 
 @app.get("/market-play/{item_id}/", response_class=HTMLResponse)
-def play_market_item(item_id: str) -> HTMLResponse:
+def play_market_item(item_id: str, embed: int = 0) -> HTMLResponse:
     try:
         html = market_mgr.get_item_html(item_id)
         item = market_mgr.get_item(item_id)
@@ -1813,22 +1825,36 @@ def play_market_item(item_id: str) -> HTMLResponse:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     title = (item.get("title") if item else "") or extract_title_from_html(html, fallback="Delphi 作品")
     assets = _resolve_cover_pwa_assets(item)
+    gid = f"market:{item_id}"
+    show_lb = bool(item and item.get("category") == "game")
+    if embed:
+        inner = _inject_keyboard_bridge(html, game_id=gid, show_leaderboard_pill=False)
+        return HTMLResponse(
+            inner,
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": USER_HTML_SANDBOX_CSP,
+            },
+        )
     apple_icon = assets["apple_icon_url"] or (
         f"/market-play/{item_id}/icon-192.png?v={assets['icon_version']}" if assets["icon_version"] else None
     )
-    wrapped = inject_pwa_shell(
-        _inject_keyboard_bridge(
-            html,
-            game_id=f"market:{item_id}",
-            show_leaderboard_pill=bool(item and item.get("category") == "game"),
-        ),
+    shell = build_standalone_sandbox_shell(
+        embed_src=f"/market-play/{item_id}/?embed=1",
         scope_prefix=f"/market-play/{item_id}",
+        game_id=gid,
         title=title,
         theme_color=assets["accent"],
         apple_icon_url=apple_icon,
-        show_install_pill=True,
+        show_leaderboard_pill=show_lb,
     )
-    return HTMLResponse(wrapped, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(
+        shell,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": SHELL_CSP,
+        },
+    )
 
 
 def _get_market_item_or_404(item_id: str) -> dict[str, Any]:
@@ -2357,27 +2383,31 @@ async def chat_stream(
     track_free_tokens = not (x_llm_api_key or "").strip() and bool(llm_config.get("api_key"))
     before_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0) if track_free_tokens else 0
 
-    async def event_gen() -> AsyncGenerator[str, None]:
-        try:
-            raw_stream = coding_agent.run_stream(
-                project_id=project_id,
-                user_message=body.message,
-                mode=body.mode,
-                llm_config=llm_config,
-                is_runtime_fix=False,
-            )
-            async for chunk in _sse_stream_with_heartbeat(raw_stream, heartbeat_interval=15.0):
-                yield chunk
-        finally:
-            if track_free_tokens:
-                after_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0)
-                if after_tokens > before_tokens:
-                    free_quota_mgr.add_free_tokens(after_tokens - before_tokens)
+    def _on_finish() -> None:
+        if track_free_tokens:
+            after_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0)
+            if after_tokens > before_tokens:
+                free_quota_mgr.add_free_tokens(after_tokens - before_tokens)
+
+    raw_stream = coding_agent.run_stream(
+        project_id=project_id,
+        user_message=body.message,
+        mode=body.mode,
+        llm_config=llm_config,
+        is_runtime_fix=False,
+    )
+    run = run_manager.start_run(
+        project_id=project_id,
+        owner_id=actor_id,
+        kind="chat",
+        raw_gen=raw_stream,
+        on_finish=_on_finish,
+    )
 
     return StreamingResponse(
-        event_gen(),
+        run_manager.subscribe(run.run_id, after_id=0, heartbeat_interval=15.0),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Delphi-Run-Id": run.run_id},
     )
 
 
@@ -2401,27 +2431,66 @@ async def fix_runtime_stream(
     track_free_tokens = not (x_llm_api_key or "").strip() and bool(llm_config.get("api_key"))
     before_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0) if track_free_tokens else 0
 
-    async def event_gen() -> AsyncGenerator[str, None]:
-        try:
-            raw_stream = coding_agent.run_stream(
-                project_id=project_id,
-                user_message=body.error_message,
-                mode=body.mode,
-                llm_config=llm_config,
-                is_runtime_fix=True,
-            )
-            async for chunk in _sse_stream_with_heartbeat(raw_stream, heartbeat_interval=15.0):
-                yield chunk
-        finally:
-            if track_free_tokens:
-                after_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0)
-                if after_tokens > before_tokens:
-                    free_quota_mgr.add_free_tokens(after_tokens - before_tokens)
+    def _on_finish() -> None:
+        if track_free_tokens:
+            after_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0)
+            if after_tokens > before_tokens:
+                free_quota_mgr.add_free_tokens(after_tokens - before_tokens)
+
+    raw_stream = coding_agent.run_stream(
+        project_id=project_id,
+        user_message=body.error_message,
+        mode=body.mode,
+        llm_config=llm_config,
+        is_runtime_fix=True,
+    )
+    run = run_manager.start_run(
+        project_id=project_id,
+        owner_id=actor_id,
+        kind="fix_runtime",
+        raw_gen=raw_stream,
+        on_finish=_on_finish,
+    )
 
     return StreamingResponse(
-        event_gen(),
+        run_manager.subscribe(run.run_id, after_id=0, heartbeat_interval=15.0),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Delphi-Run-Id": run.run_id},
+    )
+
+
+@app.get("/api/projects/{project_id}/active-run")
+def get_project_active_run(
+    project_id: str,
+    authorization: str | None = Header(default=None),
+    x_guest_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _ensure_project_access(project_id, authorization, x_guest_id)
+    run = run_manager.get_active_run_for_project(project_id)
+    if not run:
+        return {"active": False, "run": None}
+    return {"active": True, "run": run.to_summary()}
+
+
+@app.get("/api/runs/{run_id}/events")
+async def stream_run_events(
+    run_id: str,
+    after: int = 0,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    authorization: str | None = Header(default=None),
+    x_guest_id: str | None = Header(default=None),
+) -> StreamingResponse:
+    run = run_manager.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="后台生成任务不存在或已过期")
+    _ensure_project_access(run.project_id, authorization, x_guest_id)
+    effective_after = max(0, int(after or 0))
+    if last_event_id and str(last_event_id).strip().isdigit():
+        effective_after = max(effective_after, int(str(last_event_id).strip()))
+    return StreamingResponse(
+        run_manager.subscribe(run.run_id, after_id=effective_after, heartbeat_interval=15.0),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Delphi-Run-Id": run.run_id},
     )
 
 
@@ -2466,7 +2535,7 @@ async def deploy_project(
 ) -> dict[str, Any]:
     _ensure_project_access(project_id, authorization, x_guest_id)
     try:
-        base_url, is_public = _resolve_public_base_url(request)
+        base_url, is_public = _resolve_sandbox_base_url(request)
         local_res = publish_local(
             workspace_mgr,
             project_id,
@@ -2679,11 +2748,17 @@ def preview_project(
         return HTMLResponse(empty_html, headers={"Cache-Control": "no-store"})
 
     injected = _inject_error_monitor(code, project_id)
-    return HTMLResponse(injected, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(
+        injected,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": USER_HTML_SANDBOX_CSP,
+        },
+    )
 
 
 @app.get("/published/{project_id}/", response_class=HTMLResponse)
-def serve_published(project_id: str) -> HTMLResponse:
+def serve_published(project_id: str, embed: int = 0) -> HTMLResponse:
     try:
         published_file = workspace_mgr.get_published_path(project_id)
     except WorkspaceError as exc:
@@ -2702,7 +2777,7 @@ def serve_published(project_id: str) -> HTMLResponse:
             status_code=404,
             headers={"Cache-Control": "no-store"},
         )
-    # 发布版绝不注入任何调试监控脚本，仅附加轻量 PWA 清单、离线能力与平台 DelphiGame SDK（优先沿用市场封面作为桌面图标）
+    # 发布版绝不注入任何调试监控脚本；独立访问走受信任外层强沙箱壳，嵌入模式加严格 sandbox CSP，杜绝同源登录态泄漏
     raw_html = published_file.read_text(encoding="utf-8")
     try:
         meta = workspace_mgr.get_meta(project_id)
@@ -2713,16 +2788,31 @@ def serve_published(project_id: str) -> HTMLResponse:
     title = (linked_item.get("title") if linked_item else "") or extract_title_from_html(raw_html, fallback=str(meta.get("title") or "Delphi 应用"))
     gid = f"market:{linked_item['id']}" if linked_item else f"proj:{project_id}"
     show_lb = bool((linked_item and linked_item.get("category") == "game") or (not linked_item and meta.get("mode") == "game"))
-    with_sdk = _inject_script_into_html(raw_html, _build_delphi_game_sdk_script(gid, show_leaderboard_pill=show_lb))
-    wrapped = inject_pwa_shell(
-        with_sdk,
+    if embed:
+        inner = _inject_keyboard_bridge(raw_html, game_id=gid, show_leaderboard_pill=False)
+        return HTMLResponse(
+            inner,
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": USER_HTML_SANDBOX_CSP,
+            },
+        )
+    shell = build_standalone_sandbox_shell(
+        embed_src=f"/published/{project_id}/?embed=1",
         scope_prefix=f"/published/{project_id}",
+        game_id=gid,
         title=title,
         theme_color=assets["accent"],
         apple_icon_url=assets["apple_icon_url"],
-        show_install_pill=True,
+        show_leaderboard_pill=show_lb,
     )
-    return HTMLResponse(wrapped, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(
+        shell,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": SHELL_CSP,
+        },
+    )
 
 
 @app.get("/published/{project_id}/manifest.webmanifest")

@@ -79,6 +79,19 @@ CONTEXT_COMPACT_SYSTEM_PROMPT = """你是 Coding Agent 的上下文记忆压缩�
 - 不要贴任何 HTML/CSS/JS 代码（最新代码始终由文件系统 `index.html` 提供）；
 - 只输出压缩后的摘要正文，不要加开场白。"""
 
+PLANNER_SYSTEM_PROMPT = """你是 Delphi 复杂创作任务的 **架构规划师（Planner）**。你没有写文件权限，只需在编码前快速产出一份紧凑、可执行的中文架构清单，帮助后续代码实现师（Coder）一次性把复杂系统写全、写稳、不漏边界。
+
+请严格按以下 4 点输出（总字数控制在 220~480 字，严禁贴代码）：
+1. **核心模块与状态机**：明确游戏/应用的全部核心阶段与状态流转（例如：准备/回合阶段/技能结算/胜负判定/重开）。
+2. **核心数据结构**：列出关键对象字段（例如角色/卡牌/道具/关卡/持久化存档结构）。
+3. **关键交互与双端布局**：PC 端与手机端的核心操作、HUD 信息与触控适配要点。
+4. **本次改动锚点与防坑清单**：如果是已有大文件迭代，标明应通过局部 `patch_file(edits=[...])` 改造的模块点，并列出最容易漏掉的 2~3 个边界 Bug。"""
+
+REVIEWER_SYSTEM_PROMPT = """你是 Delphi 的 **质检与修复师（Reviewer / Fixer）**。你的职责是在复杂作品写完后，快速对照「架构规划清单」和当前 `index.html` 代码进行质检：
+1. 你只有 `patch_file` 和 `validate_html` 工具（严禁整文件重写）。
+2. 如果静态校验已通过且代码已覆盖核心清单、没有明显的语法/状态卡死/空按钮/移动端无法操作等硬伤，请**直接回复 `PASS`**（不调用任何工具，省时省 Token）。
+3. 如果确实发现明确遗漏、状态机死锁、按钮未绑定或静态校验失败，请仅用一次批量 `patch_file(edits=[...])` 定点修复，再调用一次 `validate_html`，然后用 1~2 句话概括修复点。"""
+
 
 def build_system_prompt(mode: str = "auto", has_existing_code: bool = False) -> str:
     mode_key = mode if mode in MODE_GUIDES else "auto"

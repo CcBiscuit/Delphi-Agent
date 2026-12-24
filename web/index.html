@@ -5154,8 +5154,8 @@
 
       document.getElementById("playModalTitle").textContent = "加载作品中…";
       document.getElementById("playModalMeta").textContent = "";
-      document.getElementById("playModalOpenTab").href = `/market-play/${itemId}/?install=1`;
-      document.getElementById("marketPlayFrame").src = `/market-play/${itemId}/?t=${Date.now()}`;
+      document.getElementById("playModalOpenTab").href = `${(window.__delphiSandboxBaseUrl || "")}/market-play/${itemId}/?install=1`;
+      document.getElementById("marketPlayFrame").src = `/market-play/${itemId}/?embed=1&t=${Date.now()}`;
       document.getElementById("marketPlayModal").classList.remove("hidden");
       document.getElementById("marketPlayScrollBody").scrollTop = 0;
 
@@ -7369,6 +7369,7 @@
         const resp = await fetch("/api/health");
         const data = await resp.json();
         serverFreeQuota = data.free_quota || null;
+        window.__delphiSandboxBaseUrl = (data.sandbox_base_url || "").replace(/\/+$/, "");
         const cfg = loadLLMConfig();
         if (data.llm_configured || cfg.apiKey) {
           badge.textContent = "Pythia 已就绪";
@@ -7443,6 +7444,14 @@
       setMode(data.meta.mode || "auto");
       renderProjectState(data);
       setActiveView("workspace");
+      // 若该项目有正在后台运行的生成任务，切回或刷新后自动无损接续进度流
+      if (!isStreaming) {
+        fetch(`/api/projects/${id}/active-run`).then(r => r.ok ? r.json() : null).then(ar => {
+          if (ar && ar.active && ar.run && ar.run.run_id && currentProjectId === id && !isStreaming) {
+            runAgentStream(null, null, null, { runId: ar.run.run_id, afterId: 0 });
+          }
+        }).catch(() => {});
+      }
     }
 
     async function deleteProject(evt, id) {
@@ -7891,19 +7900,19 @@
       return `${formatted}<span class="oracle-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>`;
     }
 
-    async function runAgentStream(url, payload, userDisplayText) {
+    async function runAgentStream(url, payload, userDisplayText, reconnectOpts = null) {
       isStreaming = true;
       onIcarusStreamStart();
       const sendBtn = document.getElementById("sendBtn");
       const statusEl = document.getElementById("streamStatus");
       sendBtn.disabled = true;
-      statusEl.innerHTML = renderOracleDotsHtml("传递神谕中");
+      statusEl.innerHTML = renderOracleDotsHtml(reconnectOpts ? "恢复后台生成进度" : "传递神谕中");
 
       const container = document.getElementById("chatMessages");
       if (container.children.length === 1 && container.textContent.includes("Pythia 已就绪")) {
         container.innerHTML = "";
       }
-      appendUserBubble(userDisplayText);
+      if (userDisplayText) appendUserBubble(userDisplayText);
 
       const wrap = document.createElement("div");
       wrap.className = "space-y-2.5";
@@ -7966,24 +7975,17 @@
       let streamDone = false;
       let streamFailed = false;
       let gotErrorEvent = false;
-      try {
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: buildLLMHeaders(),
-          body: JSON.stringify(payload),
-        });
-        if (!resp.ok) {
-          let errMsg = `HTTP ${resp.status}`;
-          try {
-            const rawErr = await resp.text();
-            const parsed = JSON.parse(rawErr);
-            errMsg = parsed.detail || rawErr || errMsg;
-          } catch {}
-          const err = new Error(errMsg);
-          err.status = resp.status;
-          throw err;
-        }
+      let activeRunId = reconnectOpts && reconnectOpts.runId ? String(reconnectOpts.runId) : "";
+      let lastEventId = reconnectOpts && reconnectOpts.afterId ? Number(reconnectOpts.afterId) : 0;
+      const ROLE_ACTIVITY_MAP = {
+        planner: { kind: "read", text: "Pythia 正在规划整体架构" },
+        coder: { kind: "write", text: "Pythia 正在转述神谕" },
+        reviewer: { kind: "validate", text: "Pythia 正在质检并修补细节" },
+      };
 
+      async function consumeResponseBody(resp) {
+        const hdrRunId = resp.headers.get("X-Delphi-Run-Id");
+        if (hdrRunId) activeRunId = hdrRunId;
         const reader = resp.body.getReader();
         const decoder = new TextDecoder("utf-8");
         let buffer = "";
@@ -7992,24 +7994,46 @@
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          const parts = buffer.split("\n\n");
+          const parts = buffer.split(/\r?\n\r?\n/);
           buffer = parts.pop() || "";
 
           for (const part of parts) {
-            const line = part.trim();
-            if (!line.startsWith("data:")) continue;
-            const rawJson = line.slice(5).trim();
-            if (!rawJson) continue;
+            let evtId = 0;
+            const dataLines = [];
+            for (const rawLine of part.split(/\r?\n/)) {
+              const l = rawLine.trim();
+              if (!l || l.startsWith(":")) continue;
+              if (l.startsWith("id:")) {
+                const n = parseInt(l.slice(3).trim(), 10);
+                if (!Number.isNaN(n) && n > 0) evtId = n;
+              } else if (l.startsWith("data:")) {
+                dataLines.push(l.slice(5).trim());
+              }
+            }
+            if (evtId > lastEventId) lastEventId = evtId;
+            if (!dataLines.length) continue;
+            const rawJson = dataLines.join("\n");
             let evt;
             try { evt = JSON.parse(rawJson); } catch { continue; }
 
-            if (evt.type === "status") {
-              statusEl.innerHTML = renderOracleDotsHtml("传递神谕中");
-              if (!activityResetTimer) setLiveActivity("oracle", "Pythia 正在传递神谕");
+            if (evt.type === "run_started") {
+              if (evt.run_id) activeRunId = String(evt.run_id);
+            } else if (evt.type === "status") {
+              const roleInfo = evt.role && ROLE_ACTIVITY_MAP[evt.role];
+              if (roleInfo) {
+                setLiveActivity(roleInfo.kind, roleInfo.text);
+                statusEl.innerHTML = renderOracleDotsHtml(evt.message || roleInfo.text.replace("Pythia ", ""));
+              } else {
+                statusEl.innerHTML = renderOracleDotsHtml(evt.message || "传递神谕中");
+                if (!activityResetTimer) setLiveActivity("oracle", "Pythia 正在传递神谕");
+              }
             } else if (evt.type === "activity") {
+              const roleInfo = evt.role && ROLE_ACTIVITY_MAP[evt.role];
               const tName = evt.tool || "";
-              const kind = toolSketchKind(tName);
-              const activeMsg = TOOL_ACTIVE_TEXT[tName] || `Pythia 正在${toolLabel(tName)}`;
+              const kind = tName ? toolSketchKind(tName) : (roleInfo ? roleInfo.kind : "oracle");
+              const activeMsg = tName
+                ? (TOOL_ACTIVE_TEXT[tName] || `Pythia 正在${toolLabel(tName)}`)
+                : (roleInfo ? roleInfo.text : "Pythia 正在传递神谕");
               setLiveActivity(kind, activeMsg);
               statusEl.innerHTML = renderOracleDotsHtml(activeMsg.replace("Pythia ", ""));
             } else if (evt.type === "thinking") {
@@ -8066,7 +8090,7 @@
               gotErrorEvent = true;
               if (activityResetTimer) { clearTimeout(activityResetTimer); activityResetTimer = null; }
               activityEl.classList.add("hidden");
-              if (payload && payload.message && !url.endsWith("/fix-runtime")) {
+              if (payload && payload.message && url && !url.endsWith("/fix-runtime")) {
                 lastInterruptedPrompt = { projectId: currentProjectId, message: payload.message, mode: payload.mode || currentMode };
               }
               replyEl.innerHTML = `
@@ -8083,35 +8107,90 @@
               activityEl.classList.add("hidden");
               if (evt.reply) replyEl.innerHTML = renderMarkdownSafe(evt.reply);
               if (stepCounter === 0) detailsEl.classList.add("hidden");
-              else detailsEl.removeAttribute("open"); // 完成后默认折叠过程，保持界面极度干净
+              else detailsEl.removeAttribute("open");
               statusEl.textContent = "";
             }
             container.scrollTop = container.scrollHeight;
           }
         }
-      } catch (err) {
-        streamFailed = true;
-        activityEl.classList.add("hidden");
-        const isQuotaErr = err && err.status === 429 && /API Key|模型配置|免费体验/.test(String(err.message || ""));
-        if (isQuotaErr) {
-          replyEl.innerHTML = `
-            <div class="rounded-xl border px-3.5 py-3 text-xs space-y-2.5" style="background:#FAF5EA; border-color:rgba(163,122,45,0.32); color:#6E4D19;">
-              <div>${escapeHtml(err.message)}</div>
-              <button type="button" onclick="openSettingsView('model')" class="px-3 py-1.5 text-xs font-medium rounded-lg transition hover:brightness-110" style="background:var(--terracotta); color:#FFFDF9;">去填写我的 API Key</button>
-            </div>
-          `;
+      }
+
+      try {
+        if (activeRunId && !url) {
+          const r0 = await fetch(`/api/runs/${encodeURIComponent(activeRunId)}/events?after=${lastEventId}`, {
+            headers: { "Last-Event-ID": String(lastEventId) },
+          });
+          if (!r0.ok) throw new Error(`HTTP ${r0.status}`);
+          await consumeResponseBody(r0);
         } else {
-          if (payload && payload.message && !url.endsWith("/fix-runtime")) {
-            lastInterruptedPrompt = { projectId: currentProjectId, message: payload.message, mode: payload.mode || currentMode };
+          const resp = await fetch(url, {
+            method: "POST",
+            headers: buildLLMHeaders(),
+            body: JSON.stringify(payload),
+          });
+          if (!resp.ok) {
+            let errMsg = `HTTP ${resp.status}`;
+            try {
+              const rawErr = await resp.text();
+              const parsed = JSON.parse(rawErr);
+              errMsg = parsed.detail || rawErr || errMsg;
+            } catch {}
+            const err = new Error(errMsg);
+            err.status = resp.status;
+            throw err;
           }
-          replyEl.innerHTML = `
-            <div class="space-y-2">
-              <div style="color:var(--cinnabar);">连接中断：${escapeHtml(err.message)}</div>
-              ${lastInterruptedPrompt ? `<button type="button" onclick="retryLastInterruptedPrompt()" class="px-3 py-1 text-xs font-medium rounded-lg border transition hover:opacity-85" style="background:var(--canvas-bg); border-color:var(--hairline-strong); color:var(--terracotta);">重新发送原需求</button>` : ""}
-            </div>
-          `;
+          await consumeResponseBody(resp);
         }
-        statusEl.textContent = "";
+
+        for (let retry = 1; retry <= 3 && !streamDone && !gotErrorEvent && activeRunId; retry++) {
+          await new Promise(r => setTimeout(r, 900 * retry));
+          statusEl.innerHTML = renderOracleDotsHtml("重连后台生成流");
+          const rRe = await fetch(`/api/runs/${encodeURIComponent(activeRunId)}/events?after=${lastEventId}`, {
+            headers: { "Last-Event-ID": String(lastEventId) },
+          });
+          if (!rRe.ok) break;
+          await consumeResponseBody(rRe);
+        }
+      } catch (err) {
+        let recovered = false;
+        if (activeRunId && !streamDone && !gotErrorEvent && (!err || err.status !== 429)) {
+          for (let retry = 1; retry <= 3 && !streamDone && !gotErrorEvent; retry++) {
+            try {
+              await new Promise(r => setTimeout(r, 1000 * retry));
+              statusEl.innerHTML = renderOracleDotsHtml("重连后台生成流");
+              const rRe = await fetch(`/api/runs/${encodeURIComponent(activeRunId)}/events?after=${lastEventId}`, {
+                headers: { "Last-Event-ID": String(lastEventId) },
+              });
+              if (!rRe.ok) break;
+              await consumeResponseBody(rRe);
+              if (streamDone || gotErrorEvent) { recovered = true; break; }
+            } catch {}
+          }
+        }
+        if (!recovered) {
+          streamFailed = true;
+          activityEl.classList.add("hidden");
+          const isQuotaErr = err && err.status === 429 && /API Key|模型配置|免费体验/.test(String(err.message || ""));
+          if (isQuotaErr) {
+            replyEl.innerHTML = `
+              <div class="rounded-xl border px-3.5 py-3 text-xs space-y-2.5" style="background:#FAF5EA; border-color:rgba(163,122,45,0.32); color:#6E4D19;">
+                <div>${escapeHtml(err.message)}</div>
+                <button type="button" onclick="openSettingsView('model')" class="px-3 py-1.5 text-xs font-medium rounded-lg transition hover:brightness-110" style="background:var(--terracotta); color:#FFFDF9;">去填写我的 API Key</button>
+              </div>
+            `;
+          } else {
+            if (payload && payload.message && url && !url.endsWith("/fix-runtime")) {
+              lastInterruptedPrompt = { projectId: currentProjectId, message: payload.message, mode: payload.mode || currentMode };
+            }
+            replyEl.innerHTML = `
+              <div class="space-y-2">
+                <div style="color:var(--cinnabar);">连接中断：${escapeHtml(err.message)}</div>
+                ${lastInterruptedPrompt ? `<button type="button" onclick="retryLastInterruptedPrompt()" class="px-3 py-1 text-xs font-medium rounded-lg border transition hover:opacity-85" style="background:var(--canvas-bg); border-color:var(--hairline-strong); color:var(--terracotta);">重新发送原需求</button>` : ""}
+              </div>
+            `;
+          }
+          statusEl.textContent = "";
+        }
       } finally {
         isStreaming = false;
         sendBtn.disabled = false;
