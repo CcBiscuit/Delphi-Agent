@@ -45,10 +45,21 @@ DEFAULT_LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").
 DEFAULT_LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 DEFAULT_LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat").strip()
 
-# 可选：大小模型分级路由（轻量辅助任务如封面 SVG 生成 / 提示词润色可指向免费或低价模型，未配时自动回退主力模型）
+# 可选：大小模型分级路由（轻量辅助任务如封面 SVG 生成 / 提示词润色 / 灰区语义路由可指向免费或低价模型，未配时自动回退主力模型）
 AUX_LLM_BASE_URL = os.getenv("AUX_LLM_BASE_URL", "").strip()
 AUX_LLM_API_KEY = os.getenv("AUX_LLM_API_KEY", "").strip()
 AUX_LLM_MODEL = os.getenv("AUX_LLM_MODEL", "").strip()
+
+# 可选：主力模型限流（429）/ 服务端 5xx / 连续超时时的自动降级备用模型（留空时，若配置了独立 AUX_LLM_MODEL 也可作为二级兜底）
+FALLBACK_LLM_BASE_URL = os.getenv("FALLBACK_LLM_BASE_URL", "").strip()
+FALLBACK_LLM_API_KEY = os.getenv("FALLBACK_LLM_API_KEY", "").strip()
+FALLBACK_LLM_MODEL = os.getenv("FALLBACK_LLM_MODEL", "").strip()
+
+# 并发保护：同时运行中的后台 Agent 任务上限（0 表示不限，2GiB 单机默认 6，超出自动排队并推送排队状态）
+MAX_CONCURRENT_AGENT_RUNS = _int_env("MAX_CONCURRENT_AGENT_RUNS", 6)
+
+# 多 Agent 灰区语义路由开关：auto（默认，仅在配置了独立 AUX_LLM_MODEL 时对灰区需求启用）/ 1 / 0
+ENABLE_LLM_ROUTER = (os.getenv("ENABLE_LLM_ROUTER", "auto").strip().lower() or "auto")
 
 HOST = os.getenv("HOST", "0.0.0.0").strip()
 PORT = int(os.getenv("PORT", "8000"))
@@ -156,6 +167,77 @@ def resolve_aux_llm_config(
         "base_url": aux_url,
         "model": AUX_LLM_MODEL,
     }
+
+
+def resolve_fallback_llm_config(
+    primary_config: dict[str, str],
+    *,
+    is_byok: bool = False,
+) -> dict[str, str] | None:
+    """
+    解析上游模型 429 限流 / 5xx / 连续超时时的自动降级备用模型配置：
+    - 若当前请求为用户自带 BYOK 密钥，严禁静默切到服务端付费 Key（既保护用户隐私，又防止绕过免费配额）；
+    - 优先使用显式配置的 FALLBACK_LLM_*；未配置时若存在与主力不同的 AUX_LLM_*，则复用其作为二级兜底；
+    - 仅返回合法公网地址且与主力配置有实质差异（不同模型、不同网关或不同 Key）的备用配置。
+    """
+    if is_byok:
+        return None
+
+    p_url = (primary_config.get("base_url") or "").strip().rstrip("/")
+    p_key = (primary_config.get("api_key") or "").strip()
+    p_model = (primary_config.get("model") or "").strip()
+
+    candidates: list[tuple[str, str, str]] = []
+    if FALLBACK_LLM_MODEL or FALLBACK_LLM_API_KEY or FALLBACK_LLM_BASE_URL:
+        candidates.append(
+            (
+                (FALLBACK_LLM_BASE_URL or DEFAULT_LLM_BASE_URL).rstrip("/"),
+                FALLBACK_LLM_API_KEY or DEFAULT_LLM_API_KEY,
+                FALLBACK_LLM_MODEL or DEFAULT_LLM_MODEL,
+            )
+        )
+    if AUX_LLM_MODEL:
+        candidates.append(
+            (
+                (AUX_LLM_BASE_URL or DEFAULT_LLM_BASE_URL).rstrip("/"),
+                AUX_LLM_API_KEY or DEFAULT_LLM_API_KEY,
+                AUX_LLM_MODEL,
+            )
+        )
+
+    for c_url, c_key, c_model in candidates:
+        if not c_url or not c_key or not c_model:
+            continue
+        if not is_safe_public_url(c_url):
+            continue
+        if (c_url, c_key, c_model) == (p_url, p_key, p_model):
+            continue
+        return {"api_key": c_key, "base_url": c_url, "model": c_model}
+    return None
+
+
+def resolve_router_llm_config(*, is_byok: bool = False) -> dict[str, str] | None:
+    """仅在配置了独立 AUX_LLM_MODEL 且启用灰区语义路由时返回轻量分类器配置。"""
+    if is_byok or ENABLE_LLM_ROUTER in {"0", "false", "off", "no"}:
+        return None
+    if not AUX_LLM_MODEL:
+        return None
+    aux_url = (AUX_LLM_BASE_URL or DEFAULT_LLM_BASE_URL).rstrip("/")
+    aux_key = AUX_LLM_API_KEY or DEFAULT_LLM_API_KEY
+    if not aux_url or not aux_key or not is_safe_public_url(aux_url):
+        return None
+    return {"api_key": aux_key, "base_url": aux_url, "model": AUX_LLM_MODEL}
+
+
+def is_fallback_llm_configured() -> bool:
+    return resolve_fallback_llm_config(
+        {
+            "base_url": DEFAULT_LLM_BASE_URL.rstrip("/"),
+            "api_key": DEFAULT_LLM_API_KEY,
+            "model": DEFAULT_LLM_MODEL,
+        },
+        is_byok=False,
+    ) is not None
 
 
 def is_github_deploy_configured() -> bool:

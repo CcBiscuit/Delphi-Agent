@@ -1117,12 +1117,162 @@ def run_all_tests() -> None:
             prev_csp = (r_prev_csp.headers.get("content-security-policy") or "").lower()
             assert "sandbox" in prev_csp and "allow-same-origin" not in prev_csp and "form-action 'none'" in prev_csp and "base-uri 'none'" in prev_csp and "object-src 'none'" in prev_csp
             print("[PASS] 24. 后台任务化 SSE 断线重连、复杂任务多 Agent 协同、外层强沙箱壳与独立沙箱域验证通过")
+
+            # 25. 模型层 429/5xx 自动降级切换、并发排队闸门、三层混合多 Agent 检测与运行时质检升级验收
+            from app.agent import classify_task_complexity_detail, reset_model_cooldowns
+            from app.config import resolve_fallback_llm_config
+            from app.run_manager import BackgroundRunManager
+
+            # 25a) 局部微调防误判白名单 + 多机制特征识别
+            d_micro = classify_task_complexity_detail("把三国杀的标题改颜色改成红色", existing_code="x" * 45_000)
+            assert d_micro["tier"] == "simple" and d_micro["reason"] == "micro_edit", d_micro
+            d_multi = classify_task_complexity_detail("帮我模仿折纸小鸟对对碰做一个双人对战消除游戏，要有小鸟选择和道具选择")
+            assert d_multi["tier"] == "complex", d_multi
+            d_gray = classify_task_complexity_detail(
+                "帮我做一个界面非常精致的复古像素风音乐节拍器与合成器网页，支持调节节拍速度、切换多种音色并带可视化波形和节拍闪烁动画"
+            )
+            assert d_gray["tier"] == "simple" and d_gray["ambiguous"] is True, d_gray
+
+            # 25b) 模型层 429 自动故障转移 + 冷却期复用 + BYOK 严禁静默切服务端备用 Key
+            orig_fb_model = app_config.FALLBACK_LLM_MODEL
+            orig_fb_key = app_config.FALLBACK_LLM_API_KEY
+            orig_fb_url = app_config.FALLBACK_LLM_BASE_URL
+            try:
+                app_config.FALLBACK_LLM_MODEL = "qwen-turbo-fallback"
+                app_config.FALLBACK_LLM_API_KEY = "sk-fallback-test"
+                app_config.FALLBACK_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+                primary_cfg = {"base_url": "https://api.deepseek.com/v1", "api_key": "sk-primary-test", "model": "deepseek-chat"}
+                fb_resolved = resolve_fallback_llm_config(primary_cfg, is_byok=False)
+                assert fb_resolved is not None and fb_resolved["model"] == "qwen-turbo-fallback"
+                assert resolve_fallback_llm_config(primary_cfg, is_byok=True) is None
+            finally:
+                app_config.FALLBACK_LLM_MODEL = orig_fb_model
+                app_config.FALLBACK_LLM_API_KEY = orig_fb_key
+                app_config.FALLBACK_LLM_BASE_URL = orig_fb_url
+
+            reset_model_cooldowns()
+            pid_fb_429 = client.post("/api/projects", json={"title": "429降级测试", "mode": "game"}, headers=alice_headers).json()["meta"]["id"]
+            called_models: list[str] = []
+
+            class _RateLimit429Error(Exception):
+                status_code = 429
+
+            class _FailoverMockCompletions:
+                def __init__(self, model_name: str, fallback_script: list[Any]) -> None:
+                    self._model_name = model_name
+                    self._script = fallback_script
+
+                async def create(self, **kwargs: Any) -> Any:
+                    m = kwargs.get("model") or self._model_name
+                    called_models.append(str(m))
+                    if m == "deepseek-primary":
+                        raise _RateLimit429Error("Error code: 429 - rate limit exceeded")
+                    return self._script.pop(0)
+
+            class _FailoverMockClient:
+                def __init__(self, model_name: str, fallback_script: list[Any]) -> None:
+                    self.chat = SimpleNamespace(completions=_FailoverMockCompletions(model_name, fallback_script))
+
+            fb_script = [
+                _tool_call_response([("fb_1", "write_file", {"content": SAMPLE_HTML_V1, "summary": "备用模型写入"})]),
+                _tool_call_response([("fb_2", "validate_html", {})]),
+                _msg_response("备用模型已完成生成。"),
+            ]
+            fb_agent = CodingAgent(
+                ws,
+                client_factory=lambda cfg: _FailoverMockClient(cfg["model"], fb_script),
+                usage_tracker=usage,
+            )
+
+            async def _run_fb_test() -> list[dict[str, Any]]:
+                out: list[dict[str, Any]] = []
+                async for evt in fb_agent.run_stream(
+                    project_id=pid_fb_429,
+                    user_message="做个简单点豆子游戏",
+                    mode="game",
+                    llm_config={"base_url": "https://api.deepseek.com/v1", "api_key": "sk-p", "model": "deepseek-primary"},
+                    fallback_llm_config={"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "sk-fb", "model": "qwen-backup"},
+                ):
+                    out.append(evt)
+                return out
+
+            fb_evts = _asyncio.run(_run_fb_test())
+            assert "deepseek-primary" in called_models and "qwen-backup" in called_models
+            assert any(e.get("type") == "status" and "qwen-backup" in e.get("message", "") for e in fb_evts)
+            assert any(e.get("type") == "done" and "备用模型已完成生成" in e.get("reply", "") for e in fb_evts)
+            recent_recs = usage.get_summary().get("recent", [])
+            assert any(r.get("action") == "chat_fallback" and r.get("model") == "qwen-backup" for r in recent_recs)
+            reset_model_cooldowns()
+
+            # 25c) 运行时自适应升级（simple 任务连续 patch 失败 2 次后自动拉起 Reviewer 修复）
+            pid_esc = client.post("/api/projects", json={"title": "运行时升级测试", "mode": "game"}, headers=alice_headers).json()["meta"]["id"]
+            ws.write_code(pid_esc, SAMPLE_HTML_V1, summary="初始版本")
+            esc_mock = MockClient(
+                [
+                    _tool_call_response([("e1", "patch_file", {"old_str": "NOT_EXIST_1", "new_str": "X", "summary": "尝试1"})]),
+                    _tool_call_response([("e2", "patch_file", {"old_str": "NOT_EXIST_2", "new_str": "Y", "summary": "尝试2"})]),
+                    _tool_call_response([("e3", "patch_file", {"old_str": "Hello Game", "new_str": "Mid Game", "summary": "尝试3"})]),
+                    _tool_call_response([("e4", "validate_html", {})]),
+                    _msg_response("先完成基础修改。"),
+                    # Runtime Escalation 自动拉起 Reviewer
+                    _tool_call_response([("er1", "patch_file", {"old_str": "Mid Game", "new_str": "Escalated Game", "summary": "质检兜底"})]),
+                    _tool_call_response([("er2", "validate_html", {})]),
+                    _msg_response("质检已接管并完成修复。"),
+                ]
+            )
+            esc_agent = CodingAgent(ws, client_factory=lambda cfg: esc_mock, usage_tracker=usage)
+
+            async def _run_esc_test() -> list[dict[str, Any]]:
+                out: list[dict[str, Any]] = []
+                async for evt in esc_agent.run_stream(
+                    project_id=pid_esc,
+                    user_message="优化一下这个小游戏的标题显示",
+                    mode="game",
+                    llm_config={"base_url": "https://api.deepseek.com/v1", "api_key": "sk-p", "model": "deepseek-primary"},
+                ):
+                    out.append(evt)
+                return out
+
+            esc_evts = _asyncio.run(_run_esc_test())
+            assert any(e.get("type") == "status" and e.get("role") == "reviewer" and "自动升级" in e.get("message", "") for e in esc_evts)
+            assert "Escalated Game" in ws.read_code(pid_esc, with_line_numbers=False)
+
+            # 25d) 并发限流排队闸门（max_concurrent_runs=1 时第 2 个并发任务进入队列并推送排队进度）
+            async def _run_queue_test() -> list[dict[str, Any]]:
+                q_mgr = BackgroundRunManager(max_concurrent_runs=1)
+                gate = _asyncio.Event()
+
+                async def _g1() -> Any:
+                    yield {"type": "status", "message": "g1 running"}
+                    await gate.wait()
+                    yield {"type": "done", "reply": "g1 done"}
+
+                async def _g2() -> Any:
+                    yield {"type": "done", "reply": "g2 done"}
+
+                r1 = q_mgr.start_run(project_id="p1", owner_id="u1", kind="chat", raw_gen=_g1())
+                await _asyncio.sleep(0.02)
+                r2 = q_mgr.start_run(project_id="p2", owner_id="u2", kind="chat", raw_gen=_g2())
+                await _asyncio.sleep(0.02)
+                assert q_mgr.get_stats()["queued_runs"] >= 1
+                gate.set()
+                evts_r2: list[dict[str, Any]] = []
+                async for chunk in q_mgr.subscribe(r2.run_id, after_id=0, heartbeat_interval=5.0):
+                    evts_r2.extend(_parse_sse(chunk))
+                await r1.task
+                return evts_r2
+
+            q_evts = _asyncio.run(_run_queue_test())
+            assert any(e.get("type") == "status" and "排队" in e.get("message", "") for e in q_evts)
+            assert any(e.get("type") == "done" and e.get("reply") == "g2 done" for e in q_evts)
+            assert "concurrency" in client.get("/api/health").json()
+            print("[PASS] 25. 模型层 429 自动降级、并发排队闸门、微调防误判、灰区检测与运行时质检升级验收通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
             app_main.app_storage_mgr = orig_app_storage
 
-        print("\n全部 24 项冒烟验收测试通过！")
+        print("\n全部 25 项冒烟验收测试通过！")
     finally:
         app_main.workspace_mgr = orig_ws
         app_main.coding_agent = orig_agent

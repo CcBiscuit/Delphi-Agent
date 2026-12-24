@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any, AsyncGenerator
 
 import httpx
@@ -27,6 +28,13 @@ HISTORY_WINDOW = 10
 COMPACT_BATCH_SIZE = 4
 MICRO_COMPACT_CHAR_THRESHOLD = 1600
 _LLM_RETRY_ATTEMPTS = 2
+_PRIMARY_COOLDOWN_SECONDS = 45.0
+_PRIMARY_COOLDOWN_UNTIL: dict[tuple[str, str], float] = {}
+
+
+def reset_model_cooldowns() -> None:
+    """清空模型限流冷却表（供测试或运维手动恢复使用）。"""
+    _PRIMARY_COOLDOWN_UNTIL.clear()
 
 
 def _classify_agent_error(exc: BaseException) -> tuple[str, str]:
@@ -41,6 +49,16 @@ def _classify_agent_error(exc: BaseException) -> tuple[str, str]:
     if status_code == 429 or "ratelimit" in name or "rate limit" in msg or "too many requests" in msg or "429" in msg:
         return "rate_limit", "模型接口触发限流"
     if (
+        (isinstance(status_code, int) and 500 <= status_code <= 599)
+        or "internalservererror" in name
+        or "serviceunavailable" in name
+        or "bad gateway" in msg
+        or "service unavailable" in msg
+        or "overloaded" in msg
+        or any(code in msg for code in (" 500", " 502", " 503", " 504", "error 502", "error 503", "error 504"))
+    ):
+        return "upstream_5xx", "模型服务端临时过载"
+    if (
         isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError))
         or "apiconnection" in name
         or "incomplete chunked" in msg
@@ -50,6 +68,91 @@ def _classify_agent_error(exc: BaseException) -> tuple[str, str]:
     ):
         return "stream_drop", "模型流式连接中途断开"
     return "llm_error", "模型调用异常"
+
+
+_MICRO_EDIT_SIGNALS = (
+    "改颜色",
+    "换颜色",
+    "改成红",
+    "改成蓝",
+    "改成绿",
+    "改成黑",
+    "改成白",
+    "换个颜色",
+    "改配色",
+    "配色",
+    "字号",
+    "字体",
+    "调快",
+    "调慢",
+    "速度",
+    "改大小",
+    "大一点",
+    "小一点",
+    "位置",
+    "间距",
+    "边距",
+    "改标题",
+    "改文案",
+    "改文字",
+    "改名字",
+    "标题改",
+    "按钮改",
+    "背景改",
+    "静音",
+    "音量",
+    "透明度",
+    "圆角",
+    "阴影",
+    "亮一点",
+    "暗一点",
+)
+
+_STRUCTURAL_EXPANSION_SIGNALS = (
+    "新增",
+    "加入",
+    "增加系统",
+    "重构",
+    "重写",
+    "联机",
+    "双人",
+    "多人",
+    "关卡",
+    "角色",
+    "武将",
+    "技能",
+    "道具",
+    "排行榜",
+    "商店",
+    "背包",
+    "装备",
+    "状态机",
+    "回合",
+    "卡牌",
+    "阵营",
+    "ai对手",
+    "大改",
+    "多模块",
+)
+
+_MULTI_MECHANIC_SIGNALS = (
+    "联机",
+    "双人",
+    "多人",
+    "道具",
+    "角色",
+    "小鸟选择",
+    "技能",
+    "关卡",
+    "商店",
+    "排行榜",
+    "存档",
+    "回合",
+    "卡牌",
+    "阵营",
+    "ai对手",
+    "对战",
+)
 
 _COMPLEX_KEYWORDS = (
     "三国杀",
@@ -72,8 +175,66 @@ _COMPLEX_KEYWORDS = (
     "多关卡",
     "多模块",
     "联机大厅",
+    "联机对战",
+    "双人对战",
+    "角色选择",
+    "道具选择",
+    "消除比赛",
+    "塔防",
+    "战棋",
+    "合成系统",
     "状态机",
 )
+
+
+def classify_task_complexity_detail(
+    user_message: str,
+    existing_code: str = "",
+    *,
+    is_runtime_fix: bool = False,
+) -> dict[str, Any]:
+    """
+    三层混合检测的第一层（零成本启发式预筛）：
+    1) 局部微调白名单防误判：哪怕大项目/名称带“三国杀”，只要是改颜色/字体/速度等单点微调，直接走 simple；
+    2) 高复杂强信号直通：大系统关键词、多机制并发（>=2 项机制词）、36KB/850行+大文件深度迭代、160字+多条款规格 → complex；
+    3) 灰区标记（ambiguous=True）：中等长度新需求若未命中明确规则，允许第二层轻量语义路由（AUX_LLM_MODEL）二次判别。
+    """
+    if is_runtime_fix:
+        return {"tier": "simple", "reason": "runtime_fix", "ambiguous": False}
+    msg = (user_message or "").strip()
+    low = msg.lower()
+    if len(msg) <= 4:
+        return {"tier": "simple", "reason": "short_reply", "ambiguous": False}
+
+    # 1) 局部微调防误判白名单（防止“把三国杀标题改成红色”这类 1 行改动误触发三角色）
+    if (
+        existing_code
+        and len(msg) <= 60
+        and any(sig in low for sig in _MICRO_EDIT_SIGNALS)
+        and not any(exp in low for exp in _STRUCTURAL_EXPANSION_SIGNALS)
+    ):
+        return {"tier": "simple", "reason": "micro_edit", "ambiguous": False}
+
+    # 2) 已有 36KB+ 或 850+ 行大文件的非微调深度迭代
+    if existing_code and (len(existing_code) >= 36_000 or existing_code.count("\n") >= 850) and len(msg) >= 8:
+        return {"tier": "complex", "reason": "large_file_iteration", "ambiguous": False}
+
+    # 3) 明确命中多系统/复杂玩法关键词
+    if any(kw in low for kw in _COMPLEX_KEYWORDS):
+        return {"tier": "complex", "reason": "complex_keyword", "ambiguous": False}
+
+    # 4) 多机制并发特征（如同时提到“双人/联机 + 道具/角色选择/技能/回合”）
+    mechanic_hits = sum(1 for sig in _MULTI_MECHANIC_SIGNALS if sig in low)
+    if mechanic_hits >= 2 and len(msg) >= 18:
+        return {"tier": "complex", "reason": "multi_mechanic", "ambiguous": False}
+
+    # 5) 超长多条款详细需求规格（>= 160 字且含 4 个以上功能分句）
+    clauses = [c for c in re.split(r"[，。；;、\n]+", msg) if len(c.strip()) >= 6]
+    if len(msg) >= 160 and len(clauses) >= 4:
+        return {"tier": "complex", "reason": "dense_spec", "ambiguous": False}
+
+    # 6) 灰区（中等长度功能需求，未命中明确规则，可交给可选轻量语义路由二判）
+    return {"tier": "simple", "reason": "default_simple", "ambiguous": len(msg) >= 45}
 
 
 def classify_task_complexity(
@@ -82,28 +243,14 @@ def classify_task_complexity(
     *,
     is_runtime_fix: bool = False,
 ) -> str:
-    """
-    轻量复杂度判定路由器（零额外 LLM 开销）：
-    - simple：简单小游戏、轻量工具、常规局部修改与小文件修 Bug → 直走高效单 ReAct Agent；
-    - complex：复杂多系统/状态机需求或 36KB+ 大文件深度迭代 → 启用 Planner -> Coder -> Reviewer 三角色流水线。
-    """
-    if is_runtime_fix:
-        return "simple"
-    msg = (user_message or "").strip()
-    low = msg.lower()
-    if len(msg) <= 4:
-        return "simple"
-    # 1) 已有 36KB+ 或 850+ 行大文件的非极短迭代
-    if existing_code and (len(existing_code) >= 36_000 or existing_code.count("\n") >= 850) and len(msg) >= 8:
-        return "complex"
-    # 2) 明确命中多系统/复杂玩法关键词
-    if any(kw in low for kw in _COMPLEX_KEYWORDS):
-        return "complex"
-    # 3) 超长多条款详细需求规格（>= 160 字且含 3 个以上功能分句）
-    clauses = [c for c in re.split(r"[，。；;、\n]+", msg) if len(c.strip()) >= 6]
-    if len(msg) >= 160 and len(clauses) >= 4:
-        return "complex"
-    return "simple"
+    """返回 'simple' 或 'complex'（兼容对外调用）。"""
+    return str(
+        classify_task_complexity_detail(
+            user_message,
+            existing_code=existing_code,
+            is_runtime_fix=is_runtime_fix,
+        )["tier"]
+    )
 
 
 TOOLS: list[dict[str, Any]] = [
@@ -689,6 +836,60 @@ class CodingAgent:
 
         return {"ok": False, "error": f"未知工具: {name}", "summary": f"未知工具: {name}"}, None
 
+    async def _semantic_route_complexity(
+        self,
+        *,
+        project_id: str,
+        user_message: str,
+        existing_code: str,
+        router_llm_config: dict[str, str],
+    ) -> tuple[str, str]:
+        """三层混合检测的第二层：仅对灰区需求调用轻量 AUX 模型做 40-token 语义判别，异常自动回退 simple。"""
+        route_msgs = [
+            {
+                "role": "system",
+                "content": (
+                    "你是任务复杂度路由器。判断该前端单文件 HTML 生成/修改需求是否需要「先架构规划再编码再质检」的多角色流水线。\n"
+                    "- 输出 complex：涉及多状态机、多角色/道具/技能联动、联机同步、复杂卡牌/策略规则、或多模块协同。\n"
+                    "- 输出 simple：常规小游戏（如贪吃蛇/2048/打砖块）、常规工具页、或局部样式/参数修改。\n"
+                    "只输出一行 JSON：{\"tier\":\"simple\"} 或 {\"tier\":\"complex\"}，不要输出多余文字。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"现有代码大小：{len(existing_code)} 字节\n"
+                    f"用户需求：{user_message.strip()[:500]}"
+                ),
+            },
+        ]
+        try:
+            r_client = self._create_client(router_llm_config)
+            resp = await asyncio.wait_for(
+                r_client.chat.completions.create(
+                    model=router_llm_config["model"],
+                    messages=route_msgs,
+                    temperature=0.0,
+                    max_tokens=40,
+                ),
+                timeout=5.0,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            self._record_usage(
+                project_id=project_id,
+                model=router_llm_config["model"],
+                action="route",
+                response=resp,
+                messages=route_msgs,
+                output_text=raw,
+            )
+            if "complex" in raw.lower():
+                return "complex", "semantic_router"
+            return "simple", "semantic_router"
+        except Exception as exc:
+            logger.warning("agent_semantic_router_skipped project=%s err=%s", project_id, type(exc).__name__)
+            return "simple", "semantic_router_fallback"
+
     async def _run_planner(
         self,
         *,
@@ -698,6 +899,7 @@ class CodingAgent:
         existing_code: str,
         mode: str,
         llm_config: dict[str, str],
+        using_fallback: bool = False,
     ) -> str:
         """复杂任务第 1 阶段：架构规划师（无写文件权限），输出紧凑模块与状态机清单。"""
         code_info = (
@@ -723,7 +925,7 @@ class CodingAgent:
             self._record_usage(
                 project_id=project_id,
                 model=llm_config["model"],
-                action="plan",
+                action="plan_fallback" if using_fallback else "plan",
                 response=resp,
                 messages=plan_msgs,
                 output_text=plan_text,
@@ -740,6 +942,7 @@ class CodingAgent:
         project_id: str,
         plan_text: str,
         llm_config: dict[str, str],
+        using_fallback: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """复杂任务第 3 阶段：质检与修复师（仅限 patch_file / validate_html，最多 2 步，失败不破坏已有成果）。"""
         reviewer_tools = [t for t in TOOLS if t["function"]["name"] in {"patch_file", "validate_html"}]
@@ -790,7 +993,7 @@ class CodingAgent:
             self._record_usage(
                 project_id=project_id,
                 model=llm_config["model"],
-                action="review",
+                action="review_fallback" if using_fallback else "review",
                 response=resp,
                 messages=review_msgs,
                 output_text=out_preview,
@@ -857,8 +1060,10 @@ class CodingAgent:
         mode: str,
         llm_config: dict[str, str],
         is_runtime_fix: bool = False,
+        fallback_llm_config: dict[str, str] | None = None,
+        router_llm_config: dict[str, str] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
-        """以异步事件流的方式执行单 Agent ReAct 循环。"""
+        """以异步事件流的方式执行单/多角色 ReAct 循环（支持模型层 429/5xx 自动降级与运行时质检升级）。"""
         if not llm_config.get("base_url") and self._client_factory is None:
             yield {
                 "type": "error",
@@ -881,7 +1086,21 @@ class CodingAgent:
         elif mode in {"auto", "game", "app"} and meta.get("mode") != mode:
             self.workspace_mgr.update_meta(project_id, mode=mode)
 
-        history_summary = await self._maybe_compact_history(project_id, llm_config)
+        active_llm_config: dict[str, str] = dict(llm_config)
+        using_fallback = False
+        primary_key_tuple = (
+            (llm_config.get("base_url") or "").strip().rstrip("/"),
+            (llm_config.get("model") or "").strip(),
+        )
+        proactive_fallback_notice = ""
+        if fallback_llm_config and time.monotonic() < _PRIMARY_COOLDOWN_UNTIL.get(primary_key_tuple, 0.0):
+            active_llm_config = dict(fallback_llm_config)
+            using_fallback = True
+            proactive_fallback_notice = (
+                f"主力模型正处于限流冷却期，已自动路由至备用模型（{active_llm_config['model']}）继续执行…"
+            )
+
+        history_summary = await self._maybe_compact_history(project_id, active_llm_config)
         messages = self._build_history_messages(
             project_id,
             user_message,
@@ -898,20 +1117,41 @@ class CodingAgent:
         saved_assistant = False
         code_written_version = 0
         last_validate_ok = False
+        truncation_hits = 0
+        consecutive_patch_failures = 0
+        max_consecutive_patch_failures = 0
         step_idx = 0
         terminal_error_code = ""
         terminal_error_zh = ""
-        client = self._create_client(llm_config)
+        active_client = self._create_client(active_llm_config)
 
         existing_code_snapshot = self.workspace_mgr.read_code(project_id, with_line_numbers=False)
-        complexity = classify_task_complexity(
+        route_detail = classify_task_complexity_detail(
             user_message,
             existing_code=existing_code_snapshot,
             is_runtime_fix=is_runtime_fix,
         )
+        complexity = str(route_detail["tier"])
+        route_reason = str(route_detail["reason"])
+        if route_detail.get("ambiguous") and router_llm_config:
+            complexity, route_reason = await self._semantic_route_complexity(
+                project_id=project_id,
+                user_message=user_message,
+                existing_code=existing_code_snapshot,
+                router_llm_config=router_llm_config,
+            )
+        logger.info(
+            "agent_route_selected project=%s tier=%s reason=%s fallback=%s",
+            project_id,
+            complexity,
+            route_reason,
+            using_fallback,
+        )
         plan_text = ""
 
         try:
+            if proactive_fallback_notice:
+                yield {"type": "status", "message": proactive_fallback_notice}
             if complexity == "complex":
                 yield {
                     "type": "status",
@@ -919,12 +1159,13 @@ class CodingAgent:
                     "message": "复杂任务已启动多角色协同：架构规划师正在拆解模块与状态机…",
                 }
                 plan_text = await self._run_planner(
-                    client=client,
+                    client=active_client,
                     project_id=project_id,
                     user_message=user_message,
                     existing_code=existing_code_snapshot,
                     mode=mode,
-                    llm_config=llm_config,
+                    llm_config=active_llm_config,
+                    using_fallback=using_fallback,
                 )
                 if plan_text:
                     # 将架构清单追加到最后一条 user 消息尾部，严禁改动 system 前缀以保护 Prompt KV Cache
@@ -948,6 +1189,7 @@ class CodingAgent:
                     "message": "正在分析报错并定位代码…" if is_runtime_fix else "正在理解需求并规划页面…",
                 }
 
+            max_attempts_per_step = _LLM_RETRY_ATTEMPTS + (1 if fallback_llm_config else 0)
             for step_idx in range(1, MAX_REACT_STEPS + 1):
                 msg_content = ""
                 reasoning = ""
@@ -955,7 +1197,7 @@ class CodingAgent:
                 raw_response_for_usage: Any = None
                 step_llm_error: Exception | None = None
 
-                for attempt in range(1, _LLM_RETRY_ATTEMPTS + 1):
+                for attempt in range(1, max_attempts_per_step + 1):
                     msg_content = ""
                     reasoning = ""
                     tool_calls_list = []
@@ -963,12 +1205,12 @@ class CodingAgent:
                     step_llm_error = None
                     try:
                         # 真实接口优先使用 stream=True，模型刚输出工具名就立刻通知前端切换动效（转述/解读/验证神谕）
-                        # 若第 2 次重试仍处于流式失败，则自动回退非流式以最大化成功率
+                        # 若重试或已切备用降级，可按需降级非流式以最大化成功率
                         use_stream = self._client_factory is None and attempt == 1
                         if use_stream:
                             try:
-                                stream = await client.chat.completions.create(
-                                    model=llm_config["model"],
+                                stream = await active_client.chat.completions.create(
+                                    model=active_llm_config["model"],
                                     messages=messages,
                                     tools=TOOLS,
                                     tool_choice="auto",
@@ -977,8 +1219,8 @@ class CodingAgent:
                                     stream_options={"include_usage": True},
                                 )
                             except Exception:
-                                stream = await client.chat.completions.create(
-                                    model=llm_config["model"],
+                                stream = await active_client.chat.completions.create(
+                                    model=active_llm_config["model"],
                                     messages=messages,
                                     tools=TOOLS,
                                     tool_choice="auto",
@@ -1047,8 +1289,8 @@ class CodingAgent:
                                 )
 
                         if not (use_stream and (msg_content or reasoning or tool_calls_list)):
-                            response = await client.chat.completions.create(
-                                model=llm_config["model"],
+                            response = await active_client.chat.completions.create(
+                                model=active_llm_config["model"],
                                 messages=messages,
                                 tools=TOOLS,
                                 tool_choice="auto",
@@ -1065,11 +1307,13 @@ class CodingAgent:
                         step_llm_error = exc
                         err_code, _ = _classify_agent_error(exc)
                         logger.warning(
-                            "agent_llm_attempt_failed project=%s step=%s attempt=%s/%s code=%s written_v=%s validated=%s err=%s",
+                            "agent_llm_attempt_failed project=%s step=%s attempt=%s/%s model=%s fallback=%s code=%s written_v=%s validated=%s err=%s",
                             project_id,
                             step_idx,
                             attempt,
-                            _LLM_RETRY_ATTEMPTS,
+                            max_attempts_per_step,
+                            active_llm_config.get("model"),
+                            using_fallback,
                             err_code,
                             code_written_version,
                             last_validate_ok,
@@ -1078,8 +1322,39 @@ class CodingAgent:
                         # 代码已落盘且已通过 validate_html 后的收尾总结轮无需硬卡重试，直接平滑降级
                         if code_written_version > 0 and last_validate_ok:
                             break
-                        if attempt < _LLM_RETRY_ATTEMPTS and err_code in {"timeout", "stream_drop", "rate_limit"}:
-                            await asyncio.sleep(1.2 * attempt)
+
+                        # 模型层故障转移降级：主力遇到 429 限流或 5xx 过载时立即切换备用模型；超时/断流在原模型重试失败后切换
+                        should_failover = (
+                            fallback_llm_config is not None
+                            and not using_fallback
+                            and (
+                                err_code in {"rate_limit", "upstream_5xx"}
+                                or (err_code in {"timeout", "stream_drop"} and attempt >= _LLM_RETRY_ATTEMPTS)
+                            )
+                        )
+                        if should_failover and fallback_llm_config is not None:
+                            if err_code in {"rate_limit", "upstream_5xx"}:
+                                _PRIMARY_COOLDOWN_UNTIL[primary_key_tuple] = time.monotonic() + _PRIMARY_COOLDOWN_SECONDS
+                            old_model = active_llm_config.get("model")
+                            active_llm_config = dict(fallback_llm_config)
+                            active_client = self._create_client(active_llm_config)
+                            using_fallback = True
+                            logger.warning(
+                                "agent_model_fallback project=%s step=%s reason=%s from_model=%s to_model=%s",
+                                project_id,
+                                step_idx,
+                                err_code,
+                                old_model,
+                                active_llm_config.get("model"),
+                            )
+                            yield {
+                                "type": "status",
+                                "message": f"主力模型触发限流或繁忙，已自动降级切换至备用模型（{active_llm_config['model']}）继续生成…",
+                            }
+                            continue
+
+                        if attempt < max_attempts_per_step and err_code in {"timeout", "stream_drop", "rate_limit", "upstream_5xx"}:
+                            await asyncio.sleep(0.05 if self._client_factory is not None else 1.2 * attempt)
                             continue
                         break
 
@@ -1103,10 +1378,11 @@ class CodingAgent:
                 out_preview = msg_content + "".join(
                     (tc.function.arguments or "") for tc in tool_calls_list
                 )
+                base_action = "fix_runtime" if is_runtime_fix else "chat"
                 self._record_usage(
                     project_id=project_id,
-                    model=llm_config["model"],
-                    action="fix_runtime" if is_runtime_fix else "chat",
+                    model=active_llm_config["model"],
+                    action=f"{base_action}_fallback" if using_fallback else base_action,
                     response=raw_response_for_usage,
                     messages=messages,
                     output_text=out_preview,
@@ -1164,6 +1440,8 @@ class CodingAgent:
                             await asyncio.sleep(0.55)
 
                         if parse_failed:
+                            if t_name == "write_file":
+                                truncation_hits += 1
                             if t_name == "write_file" and self.workspace_mgr.has_code(project_id):
                                 tool_result = {
                                     "ok": False,
@@ -1187,6 +1465,15 @@ class CodingAgent:
                             tool_result, code_event = self._execute_tool(project_id, t_name, parsed_args)
                         ok = bool(tool_result.get("ok", False))
                         summary = tool_result.get("summary", "执行完成" if ok else "执行失败")
+
+                        if t_name == "patch_file":
+                            if not ok:
+                                consecutive_patch_failures += 1
+                                max_consecutive_patch_failures = max(
+                                    max_consecutive_patch_failures, consecutive_patch_failures
+                                )
+                            else:
+                                consecutive_patch_failures = 0
 
                         if t_name == "validate_html":
                             last_validate_ok = ok
@@ -1280,19 +1567,44 @@ class CodingAgent:
                 final_reply = "已达到单轮最大工具执行步数（8 步），当前版本已保存，你可以查看预览后继续提修改需求。"
                 yield {"type": "assistant_delta", "content": final_reply}
 
-            # 复杂任务第 3 阶段：质检修复师（仅在 complex 且本轮产出代码后介入，最多 2 步）
-            if complexity == "complex" and code_written_version > 0:
-                yield {
-                    "type": "status",
-                    "role": "reviewer",
-                    "message": "质检修复师正在核对架构清单与边界细节…",
-                }
+            # 复杂任务第 3 阶段 / 简单任务运行时自适应升级（Runtime Escalation）：
+            # 若复杂任务产出代码，或简单任务中途遇到截断 / patch 连续受阻 / 实际静态校验未通过，自动拉起质检修复师兜底
+            actual_html_invalid = False
+            if complexity == "simple" and code_written_version > 0 and not last_validate_ok:
+                latest_code = self.workspace_mgr.read_code(project_id, with_line_numbers=False)
+                actual_html_invalid = not bool(self.workspace_mgr.validate_html(latest_code).get("ok", True))
+            should_escalate_review = (
+                complexity == "simple"
+                and code_written_version > 0
+                and (actual_html_invalid or truncation_hits >= 1 or max_consecutive_patch_failures >= 2)
+            )
+            if (complexity == "complex" and code_written_version > 0) or should_escalate_review:
+                if should_escalate_review:
+                    logger.info(
+                        "agent_runtime_escalated project=%s validated=%s trunc=%s patch_fail=%s",
+                        project_id,
+                        last_validate_ok,
+                        truncation_hits,
+                        max_consecutive_patch_failures,
+                    )
+                    yield {
+                        "type": "status",
+                        "role": "reviewer",
+                        "message": "检测到生成过程存在校验异常或局部修改受阻，已自动升级质检修复师接管完善…",
+                    }
+                else:
+                    yield {
+                        "type": "status",
+                        "role": "reviewer",
+                        "message": "质检修复师正在核对架构清单与边界细节…",
+                    }
                 review_notes: list[str] = []
                 async for rev_evt in self._run_reviewer(
-                    client=client,
+                    client=active_client,
                     project_id=project_id,
                     plan_text=plan_text,
-                    llm_config=llm_config,
+                    llm_config=active_llm_config,
+                    using_fallback=using_fallback,
                 ):
                     if rev_evt.get("type") == "_review_note":
                         review_notes.append(str(rev_evt.get("content") or ""))

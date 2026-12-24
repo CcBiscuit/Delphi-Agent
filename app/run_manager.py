@@ -53,13 +53,39 @@ class BackgroundRun:
 
 
 class BackgroundRunManager:
-    """进程内后台任务注册表与多订阅者 SSE 回放总线。"""
+    """进程内后台任务注册表、并发限流排队闸门与多订阅者 SSE 回放总线。"""
 
-    def __init__(self, ttl_seconds: float = 1800.0, max_completed: int = 200) -> None:
+    def __init__(
+        self,
+        ttl_seconds: float = 1800.0,
+        max_completed: int = 200,
+        max_concurrent_runs: int = 6,
+    ) -> None:
         self._runs: dict[str, BackgroundRun] = {}
         self._latest_by_project: dict[str, str] = {}
         self._ttl_seconds = ttl_seconds
         self._max_completed = max_completed
+        self._max_concurrent_runs = max(0, int(max_concurrent_runs or 0))
+        self._sem: asyncio.Semaphore | None = None
+        self._sem_loop: asyncio.AbstractEventLoop | None = None
+        self._active_count: int = 0
+        self._queued_count: int = 0
+
+    def _get_semaphore(self) -> asyncio.Semaphore | None:
+        if self._max_concurrent_runs <= 0:
+            return None
+        loop = asyncio.get_running_loop()
+        if self._sem is None or self._sem_loop is not loop:
+            self._sem = asyncio.Semaphore(self._max_concurrent_runs)
+            self._sem_loop = loop
+        return self._sem
+
+    def get_stats(self) -> dict[str, int]:
+        return {
+            "active_runs": self._active_count,
+            "queued_runs": self._queued_count,
+            "max_concurrent_runs": self._max_concurrent_runs,
+        }
 
     def _prune_expired(self) -> None:
         now = time.time()
@@ -115,7 +141,33 @@ class BackgroundRunManager:
 
         async def _runner() -> None:
             saw_error = False
+            sem = self._get_semaphore()
+            acquired = False
             try:
+                if sem is not None:
+                    if sem.locked():
+                        self._queued_count += 1
+                        ahead = self._queued_count
+                        await self._push_event(
+                            run,
+                            {
+                                "type": "status",
+                                "message": f"当前并发较高，任务正在排队等待调度（前方约 {ahead} 个任务）…",
+                            },
+                        )
+                        try:
+                            await sem.acquire()
+                            acquired = True
+                        finally:
+                            self._queued_count = max(0, self._queued_count - 1)
+                        await self._push_event(
+                            run,
+                            {"type": "status", "message": "已获得执行槽位，开始为你生成…"},
+                        )
+                    else:
+                        await sem.acquire()
+                        acquired = True
+                self._active_count += 1
                 async for evt in raw_gen:
                     if evt.get("type") == "error":
                         saw_error = True
@@ -132,6 +184,11 @@ class BackgroundRunManager:
                     run.updated_at = time.time()
                     run.cond.notify_all()
             finally:
+                if acquired and sem is not None:
+                    self._active_count = max(0, self._active_count - 1)
+                    sem.release()
+                elif sem is None:
+                    self._active_count = max(0, self._active_count - 1)
                 if on_finish is not None:
                     try:
                         on_finish()

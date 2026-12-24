@@ -30,16 +30,20 @@ from app.config import (
     GITHUB_OWNER,
     GITHUB_REPO,
     GITHUB_TOKEN,
+    MAX_CONCURRENT_AGENT_RUNS,
     PORT,
     PREVIEW_SIGNING_SECRET,
     PUBLIC_BASE_URL,
     SANDBOX_PUBLIC_BASE_URL,
     WEB_DIR,
     is_admin_email,
+    is_fallback_llm_configured,
     is_github_deploy_configured,
     is_safe_public_url,
     resolve_aux_llm_config,
+    resolve_fallback_llm_config,
     resolve_llm_config,
+    resolve_router_llm_config,
 )
 from app.cover import generate_auto_cover_svg, sanitize_svg
 from app.deploy import publish_github_pages, publish_local
@@ -260,7 +264,7 @@ icarus_mgr = IcarusLeaderboardManager()
 game_lb_mgr = GameLeaderboardManager()
 game_room_mgr = GameRoomManager()
 app_storage_mgr = AppCloudStorageManager()
-run_manager = BackgroundRunManager()
+run_manager = BackgroundRunManager(max_concurrent_runs=MAX_CONCURRENT_AGENT_RUNS)
 coding_agent = CodingAgent(workspace_mgr, usage_tracker=usage_tracker)
 
 # 可在运行期或测试中读取/调整的每日免费体验限额
@@ -1065,10 +1069,12 @@ def health_check(
     return {
         "status": "ok",
         "llm_configured": bool(DEFAULT_LLM_API_KEY),
+        "fallback_llm_configured": is_fallback_llm_configured(),
         "github_deploy_configured": is_github_deploy_configured(),
         "default_model": DEFAULT_LLM_MODEL,
         "sandbox_base_url": SANDBOX_PUBLIC_BASE_URL,
         "free_quota": quota_status,
+        "concurrency": run_manager.get_stats(),
     }
 
 
@@ -2378,9 +2384,12 @@ async def chat_stream(
     _enforce_rate_limit("chat", actor_id or _client_ip(request), limit=15, window_seconds=60.0)
     _ensure_project_access(project_id, authorization, x_guest_id)
 
+    is_byok = bool((x_llm_api_key or "").strip())
     llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+    fallback_llm_config = resolve_fallback_llm_config(llm_config, is_byok=is_byok)
+    router_llm_config = resolve_router_llm_config(is_byok=is_byok)
     _consume_free_quota_if_needed(request, authorization, x_llm_api_key, llm_config)
-    track_free_tokens = not (x_llm_api_key or "").strip() and bool(llm_config.get("api_key"))
+    track_free_tokens = not is_byok and bool(llm_config.get("api_key"))
     before_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0) if track_free_tokens else 0
 
     def _on_finish() -> None:
@@ -2395,6 +2404,8 @@ async def chat_stream(
         mode=body.mode,
         llm_config=llm_config,
         is_runtime_fix=False,
+        fallback_llm_config=fallback_llm_config,
+        router_llm_config=router_llm_config,
     )
     run = run_manager.start_run(
         project_id=project_id,
@@ -2426,9 +2437,11 @@ async def fix_runtime_stream(
     _enforce_rate_limit("chat", actor_id or _client_ip(request), limit=15, window_seconds=60.0)
     _ensure_project_access(project_id, authorization, x_guest_id)
 
+    is_byok = bool((x_llm_api_key or "").strip())
     llm_config = resolve_llm_config(x_llm_api_key, x_llm_base_url, x_llm_model)
+    fallback_llm_config = resolve_fallback_llm_config(llm_config, is_byok=is_byok)
     _consume_free_quota_if_needed(request, authorization, x_llm_api_key, llm_config)
-    track_free_tokens = not (x_llm_api_key or "").strip() and bool(llm_config.get("api_key"))
+    track_free_tokens = not is_byok and bool(llm_config.get("api_key"))
     before_tokens = int(usage_tracker.get_summary().get("total_tokens", 0) or 0) if track_free_tokens else 0
 
     def _on_finish() -> None:
@@ -2443,6 +2456,7 @@ async def fix_runtime_stream(
         mode=body.mode,
         llm_config=llm_config,
         is_runtime_fix=True,
+        fallback_llm_config=fallback_llm_config,
     )
     run = run_manager.start_run(
         project_id=project_id,
