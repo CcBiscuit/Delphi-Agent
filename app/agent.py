@@ -28,7 +28,7 @@ MAX_REACT_STEPS = 8
 HISTORY_WINDOW = 10
 COMPACT_BATCH_SIZE = 4
 MICRO_COMPACT_CHAR_THRESHOLD = 1600
-LARGE_FILE_OUTLINE_LINES = 600
+LARGE_FILE_OUTLINE_LINES = 800
 _LLM_RETRY_ATTEMPTS = 2
 _PRIMARY_COOLDOWN_SECONDS = 45.0
 _PRIMARY_COOLDOWN_UNTIL: dict[tuple[str, str], float] = {}
@@ -260,7 +260,7 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "读取当前项目的 index.html 源码（带行号）。若文件小于 600 行，默认返回全量源码；若文件 >= 600 行且未传 start_line/end_line，自动返回零噪音的结构大纲（区块范围、DOM ID、全局状态与函数索引），随后请传 start_line / end_line 按行范围精准切片读取目标区间。",
+            "description": "读取当前项目的 index.html 源码（带行号）。若文件小于 800 行，默认返回全量源码；若文件 >= 800 行且未传 start_line/end_line，自动返回零噪音的结构大纲（区块范围、DOM ID、全局状态与函数索引），随后请传 start_line / end_line 按行范围精准切片读取目标区间。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -470,13 +470,13 @@ def _fallback_compact_summary(existing_summary: str, new_messages: list[dict[str
 def _compact_stale_turn_observations(messages: list[dict[str, Any]]) -> int:
     """
     单轮 ReAct 内微压缩（Micro-Compaction）：
-    当代码在当前轮次的后续步骤已被重读或改写（write_file / patch_file / read_file）时，
-    原地折叠更早步骤中残留的大段过期 HTML 源码（read_file 返回值与 write_file 参数正文），
-    显著减少多步调试时的重复 Token 消耗，且保留最近一次代码观察原样不动。
+    **仅在代码发生真实改写（write_file / patch_file）之后**，才原地折叠早于最近一次改写的过期
+    read_file / search_code / write_file 大段输出；
+    严禁因为连续调用多次只读切片（read_file 分段 / search_code）就互相覆盖折叠，避免模型陷入“刚读完就被删、被迫反复重读”的死循环！
     返回累计折叠省下的字符数。
     """
     tc_meta: dict[str, tuple[str, int, int]] = {}
-    code_event_indices: list[tuple[int, str]] = []
+    mutation_indices: list[int] = []
 
     for idx, msg in enumerate(messages):
         role = msg.get("role")
@@ -490,23 +490,23 @@ def _compact_stale_turn_observations(messages: list[dict[str, Any]]) -> int:
         elif role == "tool":
             tc_id = str(msg.get("tool_call_id") or "")
             fn_name = tc_meta.get(tc_id, ("", -1, -1))[0]
-            if fn_name in {"read_file", "search_code", "write_file", "patch_file"}:
+            if fn_name in {"write_file", "patch_file"}:
                 try:
                     parsed = json.loads(str(msg.get("content") or "{}"))
                 except Exception:
                     parsed = {}
                 if isinstance(parsed, dict) and parsed.get("ok"):
-                    code_event_indices.append((idx, fn_name))
+                    mutation_indices.append(idx)
 
-    if len(code_event_indices) < 2:
+    if not mutation_indices:
         return 0
 
-    latest_code_msg_idx = code_event_indices[-1][0]
+    latest_mutation_idx = mutation_indices[-1]
     saved_chars = 0
 
-    # 1) 折叠已被后续代码操作取代的旧 read_file / search_code 大段输出
+    # 1) 折叠早于最近一次写/改操作之前的旧 read_file / search_code 大段输出
     for idx, msg in enumerate(messages):
-        if idx >= latest_code_msg_idx or msg.get("role") != "tool":
+        if idx >= latest_mutation_idx or msg.get("role") != "tool":
             continue
         tc_id = str(msg.get("tool_call_id") or "")
         fn_name = tc_meta.get(tc_id, ("", -1, -1))[0]
@@ -525,17 +525,17 @@ def _compact_stale_turn_observations(messages: list[dict[str, Any]]) -> int:
         orig_len = len(code_text)
         orig_lines = len(code_text.splitlines())
         parsed["content"] = (
-            f"[已折叠过期 read_file 输出：原 {orig_len} 字符 / {orig_lines} 行；"
-            "后续步骤已更新或重读代码，如需最新源码请重新调用 read_file]"
+            f"[已折叠过期 {fn_name} 输出（改写前）：原 {orig_len} 字符 / {orig_lines} 行；"
+            "文件已在后续步骤更新，若需查看最新内容请重新按行读取]"
         )
         new_raw = json.dumps(parsed, ensure_ascii=False)
         if len(new_raw) < len(raw_content):
             saved_chars += len(raw_content) - len(new_raw)
             msg["content"] = new_raw
 
-    # 2) 折叠已被后续代码操作取代的旧 assistant.write_file 大段参数正文
+    # 2) 折叠早于最近一次写/改操作之前的旧 assistant.write_file 大段参数正文
     for idx, msg in enumerate(messages):
-        if idx >= latest_code_msg_idx or msg.get("role") != "assistant":
+        if idx >= latest_mutation_idx or msg.get("role") != "assistant":
             continue
         tcs = msg.get("tool_calls")
         if not isinstance(tcs, list):
@@ -1284,6 +1284,8 @@ class CodingAgent:
                 }
 
             max_attempts_per_step = _LLM_RETRY_ATTEMPTS + (1 if fallback_llm_config else 0)
+            seen_readonly_calls: set[tuple[str, str]] = set()
+            consecutive_readonly_steps = 0
             for step_idx in range(1, MAX_REACT_STEPS + 1):
                 msg_content = ""
                 reasoning = ""
@@ -1515,6 +1517,7 @@ class CodingAgent:
                     }
                     messages.append(assistant_payload)
 
+                    step_had_mutation = False
                     for tc in tool_calls:
                         t_name = tc.function.name
                         raw_args = tc.function.arguments or "{}"
@@ -1534,6 +1537,11 @@ class CodingAgent:
                         if self._client_factory is None and not parse_failed and t_name in {"read_file", "search_code", "validate_html"}:
                             await asyncio.sleep(0.55)
 
+                        ro_sig = (
+                            (t_name, json.dumps(parsed_args, sort_keys=True, ensure_ascii=False))
+                            if (not parse_failed and t_name in {"read_file", "search_code"})
+                            else None
+                        )
                         if parse_failed:
                             if t_name == "write_file":
                                 truncation_hits += 1
@@ -1556,10 +1564,25 @@ class CodingAgent:
                                     "summary": "单次输出超长被截断，正在精简重试",
                                 }
                             code_event = None
+                        elif ro_sig is not None and ro_sig in seen_readonly_calls:
+                            # 防重复空转：文件尚未改动却再次以完全相同参数读取/检索，直接提醒模型基于已有信息行动或回复
+                            tool_result = {
+                                "ok": True,
+                                "cached": True,
+                                "content": "（你刚才已获取过完全相同的读取/检索结果且文件尚未修改，请直接基于上文结果执行 patch_file 改动，或若无需修改请直接用中文回复用户，不要重复读取同一片段！）",
+                                "summary": "复用刚读取的结果",
+                            }
+                            code_event = None
                         else:
                             tool_result, code_event = self._execute_tool(project_id, t_name, parsed_args)
+                            if ro_sig is not None and tool_result.get("ok"):
+                                seen_readonly_calls.add(ro_sig)
                         ok = bool(tool_result.get("ok", False))
                         summary = tool_result.get("summary", "执行完成" if ok else "执行失败")
+
+                        if t_name in {"write_file", "patch_file"} and ok:
+                            step_had_mutation = True
+                            seen_readonly_calls.clear()
 
                         if t_name == "patch_file":
                             if not ok:
@@ -1595,6 +1618,11 @@ class CodingAgent:
                             code_written_version = int(code_event.get("version") or code_written_version)
                             yield code_event
 
+                        if not step_had_mutation and consecutive_readonly_steps >= 3 and t_name in {"read_file", "search_code"}:
+                            tool_result["hint"] = (
+                                "你已连续只读探索多步，请立刻基于当前信息用 patch_file 完成修改；若用户并非要求改码，请直接中文回复结束本轮。"
+                            )
+
                         messages.append(
                             {
                                 "role": "tool",
@@ -1603,8 +1631,14 @@ class CodingAgent:
                             }
                         )
 
-                    # 单轮多步 ReAct 内自动折叠已过期的超大 read_file / write_file 正文，节省重复 Token
-                    _compact_stale_turn_observations(messages)
+                    if step_had_mutation:
+                        consecutive_readonly_steps = 0
+                    else:
+                        consecutive_readonly_steps += 1
+
+                    # 仅在发生文件改写后折叠改写前的过期观察，绝不破坏当前轮次多片段只读记忆
+                    if step_had_mutation:
+                        _compact_stale_turn_observations(messages)
 
                     if step_idx < MAX_REACT_STEPS:
                         yield {"type": "status", "message": "Pythia 正在继续完善细节…"}

@@ -1268,9 +1268,9 @@ def run_all_tests() -> None:
             assert "concurrency" in client.get("/api/health").json()
             print("[PASS] 25. 模型层 429 自动降级、并发排队闸门、微调防误判、灰区检测与运行时质检升级验收通过")
 
-            # 26. 大文件渐进式加载（>=600行自动大纲过滤 CSS 噪音）、search_code 级联引用检索、行切片读取与网关 content="" 兼容验收
+            # 26. 大文件渐进式加载（>=800行自动大纲过滤 CSS 噪音）、search_code 级联引用检索、行切片读取与防只读折叠死循环验收
             pid_big = client.post("/api/projects", json={"title": "大文件渐进读取测试", "mode": "game"}, headers=alice_headers).json()["meta"]["id"]
-            css_noise = "\n".join(f".css-noise-rule-{i} {{ margin: {i % 12}px; padding: 2px; }}" for i in range(1, 620))
+            css_noise = "\n".join(f".css-noise-rule-{i} {{ margin: {i % 12}px; padding: 2px; }}" for i in range(1, 820))
             big_html = "\n".join(
                 [
                     "<!DOCTYPE html>",
@@ -1351,11 +1351,13 @@ def run_all_tests() -> None:
 
             gw_client = _GatewayCheckClient(
                 [
+                    _msg_response("1. 锚点：skillRende 仁德回血上限检查；2. 局部 patch_file 修正。"),
                     _tool_call_response([("gw_1", "read_file", {})]),
                     _tool_call_response([("gw_2", "search_code", {"query": "transferCards", "context_lines": 2})]),
                     _tool_call_response([("gw_3", "patch_file", {"old_str": "if (moved >= 2) { liubei.hp += 1;", "new_str": "if (moved >= 2 && liubei.hp < 4) { liubei.hp += 1;", "summary": "修正仁德回血上限"})]),
                     _tool_call_response([("gw_4", "validate_html", {})]),
                     _msg_response("已按引用检索核对并修正仁德回血上限。"),
+                    _msg_response("PASS"),
                 ]
             )
             gw_agent = CodingAgent(ws, client_factory=lambda cfg: gw_client, usage_tracker=usage)
@@ -1376,13 +1378,30 @@ def run_all_tests() -> None:
             assert seen_assistant_contents and all(c == "" for c in seen_assistant_contents), seen_assistant_contents
             assert "liubei.hp < 4" in ws.read_code(pid_big, with_line_numbers=False)
 
-            # 26d) 真实 AsyncOpenAI 客户端构造回归测试（防止 openai.Timeout / httpx2 与 httpx.Timeout 类型冲突）
+            # 26d) 真实 AsyncOpenAI 客户端构造回归测试 + 只读切片绝不被微压缩提前抹除（防 8 步空转死循环）
             real_client_agent = CodingAgent(ws, client_factory=None, usage_tracker=usage)
             real_client = real_client_agent._create_client(
                 {"api_key": "sk-smoke-dummy", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat"}
             )
             assert real_client is not None and getattr(real_client, "timeout", None) is not None
-            print("[PASS] 26. 大文件自动大纲过滤噪音、search_code 级联引用检索、行切片读取与真实 AsyncOpenAI 客户端兼容验证通过")
+
+            ro_only_msgs = [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "看两段大文件"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "ro_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+                        {"id": "ro_2", "type": "function", "function": {"name": "search_code", "arguments": '{"query":"transferCards"}'}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "ro_1", "content": json.dumps({"ok": True, "content": "O" * 3000})},
+                {"role": "tool", "tool_call_id": "ro_2", "content": json.dumps({"ok": True, "content": "S" * 3000})},
+            ]
+            assert _compact_stale_turn_observations(ro_only_msgs) == 0, "未发生写/改文件前严禁折叠只读切片/大纲"
+            assert "O" * 3000 in ro_only_msgs[3]["content"]
+            print("[PASS] 26. 大文件大纲、search_code 检索、真实 AsyncOpenAI 客户端与防只读微压缩死循环验证通过")
         finally:
             app_main.game_lb_mgr = orig_game_lb
             app_main.game_room_mgr = orig_game_room
