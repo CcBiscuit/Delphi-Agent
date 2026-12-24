@@ -1198,7 +1198,7 @@ def run_all_tests() -> None:
 
             fb_evts = _asyncio.run(_run_fb_test())
             assert "deepseek-primary" in called_models and "qwen-backup" in called_models
-            assert any(e.get("type") == "status" and "qwen-backup" in e.get("message", "") for e in fb_evts)
+            assert any(e.get("type") == "status" and e.get("fallback_model") == "qwen-backup" for e in fb_evts)
             assert any(e.get("type") == "done" and "备用模型已完成生成" in e.get("reply", "") for e in fb_evts)
             recent_recs = usage.get_summary().get("recent", [])
             assert any(r.get("action") == "chat_fallback" and r.get("model") == "qwen-backup" for r in recent_recs)
@@ -1234,7 +1234,7 @@ def run_all_tests() -> None:
                 return out
 
             esc_evts = _asyncio.run(_run_esc_test())
-            assert any(e.get("type") == "status" and e.get("role") == "reviewer" and "自动升级" in e.get("message", "") for e in esc_evts)
+            assert any(e.get("type") == "status" and e.get("role") == "reviewer" and e.get("escalated") is True for e in esc_evts)
             assert "Escalated Game" in ws.read_code(pid_esc, with_line_numbers=False)
 
             # 25d) 并发限流排队闸门（max_concurrent_runs=1 时第 2 个并发任务进入队列并推送排队进度）

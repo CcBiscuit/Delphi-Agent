@@ -7906,7 +7906,7 @@
       const sendBtn = document.getElementById("sendBtn");
       const statusEl = document.getElementById("streamStatus");
       sendBtn.disabled = true;
-      statusEl.innerHTML = renderOracleDotsHtml(reconnectOpts ? "恢复后台生成进度" : "传递神谕中");
+      statusEl.innerHTML = renderOracleDotsHtml(reconnectOpts ? "正在续接神谕进度" : "传递神谕中");
 
       const container = document.getElementById("chatMessages");
       if (container.children.length === 1 && container.textContent.includes("Pythia 已就绪")) {
@@ -7978,9 +7978,9 @@
       let activeRunId = reconnectOpts && reconnectOpts.runId ? String(reconnectOpts.runId) : "";
       let lastEventId = reconnectOpts && reconnectOpts.afterId ? Number(reconnectOpts.afterId) : 0;
       const ROLE_ACTIVITY_MAP = {
-        planner: { kind: "read", text: "Pythia 正在规划整体架构" },
-        coder: { kind: "write", text: "Pythia 正在转述神谕" },
-        reviewer: { kind: "validate", text: "Pythia 正在质检并修补细节" },
+        planner: { kind: "read", text: "Pythia 正在勾勒神谕蓝图" },
+        coder: { kind: "write", text: "Pythia 正在依蓝图转述神谕" },
+        reviewer: { kind: "validate", text: "Pythia 正在复核并润色神谕" },
       };
 
       async function consumeResponseBody(resp) {

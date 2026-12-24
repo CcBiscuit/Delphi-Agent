@@ -1035,13 +1035,13 @@ class CodingAgent:
                     except json.JSONDecodeError:
                         p_args = {}
                     args_prev = _summarize_args(t_name, p_args)
-                    yield {"type": "tool_call", "name": t_name, "args_preview": f"[质检] {args_prev}"}
+                    yield {"type": "tool_call", "name": t_name, "args_preview": f"复核润色 · {args_prev}"}
                     tool_res, code_ev = self._execute_tool(project_id, t_name, p_args)
                     yield {
                         "type": "tool_result",
                         "name": t_name,
                         "ok": bool(tool_res.get("ok", False)),
-                        "summary": tool_res.get("summary", "质检执行完成"),
+                        "summary": tool_res.get("summary", "复核润色完成"),
                     }
                     if code_ev is not None:
                         yield code_ev
@@ -1096,9 +1096,7 @@ class CodingAgent:
         if fallback_llm_config and time.monotonic() < _PRIMARY_COOLDOWN_UNTIL.get(primary_key_tuple, 0.0):
             active_llm_config = dict(fallback_llm_config)
             using_fallback = True
-            proactive_fallback_notice = (
-                f"主力模型正处于限流冷却期，已自动路由至备用模型（{active_llm_config['model']}）继续执行…"
-            )
+            proactive_fallback_notice = "神殿主通道短暂休整中，已为你启用备用神谕通道…"
 
         history_summary = await self._maybe_compact_history(project_id, active_llm_config)
         messages = self._build_history_messages(
@@ -1151,12 +1149,16 @@ class CodingAgent:
 
         try:
             if proactive_fallback_notice:
-                yield {"type": "status", "message": proactive_fallback_notice}
+                yield {
+                    "type": "status",
+                    "fallback_model": active_llm_config.get("model", ""),
+                    "message": proactive_fallback_notice,
+                }
             if complexity == "complex":
                 yield {
                     "type": "status",
                     "role": "planner",
-                    "message": "复杂任务已启动多角色协同：架构规划师正在拆解模块与状态机…",
+                    "message": "神殿启示：Pythia 正在勾勒星图与蓝图…",
                 }
                 plan_text = await self._run_planner(
                     client=active_client,
@@ -1176,17 +1178,17 @@ class CodingAgent:
                                 f"【架构规划师清单（请严格覆盖要点，大文件优先用 patch_file 局部迭代）】\n{plan_text}"
                             )
                             break
-                    yield {"type": "thinking", "content": f"【架构规划】\n{plan_text[:500]}"}
-                    steps_log.append({"type": "thinking", "content": f"【架构规划】\n{plan_text[:500]}"})
+                    yield {"type": "thinking", "content": f"【神谕蓝图】\n{plan_text[:500]}"}
+                    steps_log.append({"type": "thinking", "content": f"【神谕蓝图】\n{plan_text[:500]}"})
                 yield {
                     "type": "status",
                     "role": "coder",
-                    "message": "代码实现师正在按规划清单编写与完善代码…",
+                    "message": "Pythia 正在依蓝图编织神谕…",
                 }
             else:
                 yield {
                     "type": "status",
-                    "message": "正在分析报错并定位代码…" if is_runtime_fix else "正在理解需求并规划页面…",
+                    "message": "Pythia 正在追寻异常并修复…" if is_runtime_fix else "Pythia 正在倾听祈愿并构思…",
                 }
 
             max_attempts_per_step = _LLM_RETRY_ATTEMPTS + (1 if fallback_llm_config else 0)
@@ -1349,7 +1351,8 @@ class CodingAgent:
                             )
                             yield {
                                 "type": "status",
-                                "message": f"主力模型触发限流或繁忙，已自动降级切换至备用模型（{active_llm_config['model']}）继续生成…",
+                                "fallback_model": active_llm_config.get("model", ""),
+                                "message": "神殿通道正忙，已自动为你切换备用神谕通道继续回应…",
                             }
                             continue
 
@@ -1512,7 +1515,7 @@ class CodingAgent:
                     _compact_stale_turn_observations(messages)
 
                     if step_idx < MAX_REACT_STEPS:
-                        yield {"type": "status", "message": "正在检查并完善代码…"}
+                        yield {"type": "status", "message": "Pythia 正在继续完善细节…"}
                     continue
 
                 # 无工具调用：说明模型给出了最终答复
@@ -1590,13 +1593,14 @@ class CodingAgent:
                     yield {
                         "type": "status",
                         "role": "reviewer",
-                        "message": "检测到生成过程存在校验异常或局部修改受阻，已自动升级质检修复师接管完善…",
+                        "escalated": True,
+                        "message": "神殿复核：察觉几处细微瑕疵，Pythia 正在自动润色修补…",
                     }
                 else:
                     yield {
                         "type": "status",
                         "role": "reviewer",
-                        "message": "质检修复师正在核对架构清单与边界细节…",
+                        "message": "神殿复核：Pythia 正在逐条校验细节…",
                     }
                 review_notes: list[str] = []
                 async for rev_evt in self._run_reviewer(
@@ -1616,14 +1620,14 @@ class CodingAgent:
                             {
                                 "type": "tool",
                                 "name": rev_evt.get("name", "patch_file"),
-                                "args_preview": "[质检修复]",
+                                "args_preview": "复核润色",
                                 "ok": bool(rev_evt.get("ok", True)),
                                 "summary": rev_evt.get("summary", ""),
                             }
                         )
                     yield rev_evt
                 if review_notes:
-                    final_reply = f"{final_reply}\n\n**质检补充**：{review_notes[-1]}"
+                    final_reply = f"{final_reply}\n\n**复核补充**：{review_notes[-1]}"
                     yield {"type": "assistant_delta", "content": final_reply}
 
             # 关键：正常完成时必须在离开 try 块前落盘并标记 saved_assistant=True，

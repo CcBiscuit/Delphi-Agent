@@ -152,7 +152,7 @@ class BackgroundRunManager:
                             run,
                             {
                                 "type": "status",
-                                "message": f"当前并发较高，任务正在排队等待调度（前方约 {ahead} 个任务）…",
+                                "message": f"圣殿访客较多，你的祈愿正在排队候席（前方约 {ahead} 位）…",
                             },
                         )
                         try:
@@ -162,7 +162,7 @@ class BackgroundRunManager:
                             self._queued_count = max(0, self._queued_count - 1)
                         await self._push_event(
                             run,
-                            {"type": "status", "message": "已获得执行槽位，开始为你生成…"},
+                            {"type": "status", "message": "已轮到你的祈愿，Pythia 正在回应…"},
                         )
                     else:
                         await sem.acquire()
