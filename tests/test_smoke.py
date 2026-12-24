@@ -1327,7 +1327,7 @@ def run_all_tests() -> None:
             assert ">>>" in r_search.get("content", "") and "skillRende" in r_search.get("content", "")
 
             first_hit = r_search["match_lines"][0]
-            r_slice, _ = probe_agent._execute_tool(pid_big, "read_file", {"start_line": first_hit, "end_line": first_hit + 12})
+            r_slice, _ = probe_agent._execute_tool(pid_big, "read_file", {"start_line": str(first_hit), "end_line": str(first_hit + 12)})
             assert r_slice.get("ok") is True and r_slice.get("mode") == "slice", r_slice
             assert "function transferCards" in r_slice.get("content", "")
             assert "css-noise-rule-1" not in r_slice.get("content", "")

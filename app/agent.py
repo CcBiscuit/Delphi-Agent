@@ -24,7 +24,8 @@ from app.workspace import WorkspaceManager, clean_prompt_title
 
 logger = logging.getLogger("delphi.agent")
 
-MAX_REACT_STEPS = 8
+MAX_REACT_STEPS = 10
+MAX_REACT_STEPS_COMPLEX = 16
 HISTORY_WINDOW = 10
 COMPACT_BATCH_SIZE = 4
 MICRO_COMPACT_CHAR_THRESHOLD = 1600
@@ -260,7 +261,7 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "读取当前项目的 index.html 源码（带行号）。若文件小于 800 行，默认返回全量源码；若文件 >= 800 行且未传 start_line/end_line，自动返回零噪音的结构大纲（区块范围、DOM ID、全局状态与函数索引），随后请传 start_line / end_line 按行范围精准切片读取目标区间。",
+            "description": "读取当前项目的 index.html 源码（带行号）。若文件小于 800 行，默认返回全量源码；若文件 >= 800 行且未传 start_line/end_line，自动返回零噪音的结构大纲（区块范围、DOM ID、全局状态与函数索引）。需要查看多个区间时，请在同一轮并行调用多个 read_file(start_line, end_line) 一次性读完，避免每轮只读一小段浪费步数。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -782,9 +783,20 @@ class CodingAgent:
                 return {"ok": True, "exists": False, "content": "", "summary": "当前工作区尚未生成 index.html"}, None
             raw_lines = raw_code.splitlines()
             total_lines = len(raw_lines)
-            start_line = args.get("start_line")
-            end_line = args.get("end_line")
-            has_range = isinstance(start_line, int) or isinstance(end_line, int)
+            def _to_opt_int(val: Any) -> int | None:
+                if isinstance(val, bool) or val is None:
+                    return None
+                if isinstance(val, int):
+                    return val
+                if isinstance(val, float):
+                    return int(val)
+                if isinstance(val, str) and val.strip().lstrip("-").isdigit():
+                    return int(val.strip())
+                return None
+
+            start_line = _to_opt_int(args.get("start_line"))
+            end_line = _to_opt_int(args.get("end_line"))
+            has_range = start_line is not None or end_line is not None
 
             if not has_range and total_lines >= LARGE_FILE_OUTLINE_LINES:
                 outline = self.workspace_mgr.extract_code_outline(raw_code)
@@ -1284,9 +1296,14 @@ class CodingAgent:
                 }
 
             max_attempts_per_step = _LLM_RETRY_ATTEMPTS + (1 if fallback_llm_config else 0)
+            is_large_existing = bool(
+                existing_code_snapshot
+                and (len(existing_code_snapshot) >= 28_000 or existing_code_snapshot.count("\n") >= LARGE_FILE_OUTLINE_LINES)
+            )
+            step_limit = MAX_REACT_STEPS_COMPLEX if (complexity == "complex" or is_large_existing) else MAX_REACT_STEPS
             seen_readonly_calls: set[tuple[str, str]] = set()
             consecutive_readonly_steps = 0
-            for step_idx in range(1, MAX_REACT_STEPS + 1):
+            for step_idx in range(1, step_limit + 1):
                 msg_content = ""
                 reasoning = ""
                 tool_calls_list: list[Any] = []
@@ -1618,9 +1635,14 @@ class CodingAgent:
                             code_written_version = int(code_event.get("version") or code_written_version)
                             yield code_event
 
-                        if not step_had_mutation and consecutive_readonly_steps >= 3 and t_name in {"read_file", "search_code"}:
+                        if not step_had_mutation and step_idx >= step_limit - 2 and code_written_version == 0:
                             tool_result["hint"] = (
-                                "你已连续只读探索多步，请立刻基于当前信息用 patch_file 完成修改；若用户并非要求改码，请直接中文回复结束本轮。"
+                                f"【步数预警】本轮仅剩最后 {max(1, step_limit - step_idx)} 步，严禁继续只读探索！"
+                                "请立刻基于已掌握的代码区间调用 patch_file(edits=[...]) 落实修改（能先改完的先保存），随后回复用户。"
+                            )
+                        elif not step_had_mutation and consecutive_readonly_steps >= 3 and t_name in {"read_file", "search_code"}:
+                            tool_result["hint"] = (
+                                "你已连续只读探索多步：若还需看其他区间请在同一轮并行读取，并尽快基于已有信息用 patch_file 完成修改；若用户并非要求改码，请直接中文回复结束本轮。"
                             )
 
                         messages.append(
@@ -1640,7 +1662,7 @@ class CodingAgent:
                     if step_had_mutation:
                         _compact_stale_turn_observations(messages)
 
-                    if step_idx < MAX_REACT_STEPS:
+                    if step_idx < step_limit:
                         yield {"type": "status", "message": "Pythia 正在继续完善细节…"}
                     continue
 
@@ -1693,7 +1715,16 @@ class CodingAgent:
                 yield {"type": "assistant_delta", "content": final_reply}
                 break
             else:
-                final_reply = "已达到单轮最大工具执行步数（8 步），当前版本已保存，你可以查看预览后继续提修改需求。"
+                if code_written_version > 0:
+                    final_reply = (
+                        f"本轮已为你完成主要修改并保存为 v{code_written_version}，可在右侧预览区先体验效果；"
+                        "如果还有尚未覆盖的细节，回复「继续」我会接着完善。"
+                    )
+                else:
+                    final_reply = (
+                        "这次需要同时改动的模块比较多，Pythia 已定位完主要代码位置但本轮步数已用尽，尚未写入新版本。"
+                        "建议将需求拆成 2～3 条分批发送（例如先改角色技能与掉落，再改地图陷阱与 Boss），修改会更快更稳。"
+                    )
                 yield {"type": "assistant_delta", "content": final_reply}
 
             # 复杂任务第 3 阶段 / 简单任务运行时自适应升级（Runtime Escalation）：
